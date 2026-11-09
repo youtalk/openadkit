@@ -40,7 +40,7 @@ if [ -d sil ]; then
     install -d "$s/sil"
     cp -a sil/. "$s/sil/"
 fi
-# The twin exec scripts. The twin VM installs them into /usr/local/sbin.
+# The twin exec scripts. The twin host installs them into /usr/local/sbin.
 if [ -d twin ]; then
     install -d "$s/twin"
     cp -a twin/. "$s/twin/"

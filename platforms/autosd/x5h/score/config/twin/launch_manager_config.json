@@ -43,7 +43,7 @@
                 "environmental_variables": {
                     "PATH": "/usr/sbin:/usr/bin",
                     "IDENTIFIER": "visionpilot",
-                    "SCORE_VP_FRAME_MAX_MS": "220",
+                    "SCORE_VP_FRAME_MAX_MS": "80",
                     "SCORE_VP_READY_FILE": "/run/score/vp.ready"
                 }
             }

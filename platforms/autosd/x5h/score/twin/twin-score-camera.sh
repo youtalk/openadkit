@@ -1,7 +1,8 @@
 #!/bin/sh
 # Started by the S-CORE launch manager as component "camera" of the twin
-# configuration (score/config/twin). It is scripts/x5h-score-camera.sh with
-# the VM interface for domain 1 (X5H_D1_INTERFACE from /etc/twin/twin-vm.env).
+# configuration (score/config/twin), on the EC2 GPU host of the twin. It is
+# scripts/x5h-score-camera.sh with the VPN interface for domain 1
+# (X5H_D1_INTERFACE from /etc/twin/twin-vm.env).
 # Read x5h-score-camera.sh for the notes on the output topic name and the
 # republish parameters: they apply here unchanged.
 set -a
