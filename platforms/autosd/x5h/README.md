@@ -1162,9 +1162,11 @@ All four windows must sit inside the vendor CR52 MPU row `SHARE_CR_CA`, `0x8e600
 
 The firmware and the tree change in the same power cycle. Old firmware on this tree reads its resource table at `0x5da00000`, which is now NPU memory. New firmware on an older tree reads `0x96650000`, which that tree gives to the NPU. In both cases an NPU write can set `DRIVER_OK`, and the CR52 aborts on garbage.
 
-### DisplayPort backup display
+### Act 3 clip player image
 
 The Act 3 clip player is the container `localhost/x5h-clips:latest`. Build it from the `act3/` directory of tier4/ces2027-demo, on a machine that has the VisionPilot image: `podman build --platform linux/arm64 -f components/demo/clips-x5h.containerfile -t localhost/x5h-clips:latest <path to act3/>`. The base is `localhost/x5h-visionpilot:latest`. Pass `--build-arg BASE=<image>` to use another base. The build stops if the Autoware message packages are not version 1.13. Do not put this image in git or in CI, because it holds Renesas NDA material. To ship it, use `scripts/x5h-ota-publish.sh clips <version> <image>`.
+
+### DisplayPort backup display
 
 adas-dashboard is the main display of the demo. A monitor on the board's DisplayPort output DP0 (connector CN29) is the backup: if the monitor is connected when VisionPilot starts, VisionPilot's own HUD shows on it. No operator action is necessary.
 
