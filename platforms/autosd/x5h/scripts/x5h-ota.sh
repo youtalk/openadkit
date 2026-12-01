@@ -257,10 +257,16 @@ cmd_init() {
 }
 
 # start_kind <components>: reboot with a component of the group reboot in
-# the list or with the launch manager not active, otherwise restart.
+# the list, or with one of the group lm and the launch manager not active.
+# Otherwise restart.
 start_kind() {
-    for k; do [ "$(pget "$k" GROUP)" != reboot ] || { echo reboot; return; }; done
-    if [ "$(systemctl is-active "$(hget LM_UNIT)" 2>/dev/null)" = active ]; then echo restart; else echo reboot; fi
+    for k; do
+        case $(pget "$k" GROUP) in
+        reboot) echo reboot; return ;;
+        lm) [ "$(systemctl is-active "$(hget LM_UNIT)" 2>/dev/null)" = active ] || { echo reboot; return; } ;;
+        esac
+    done
+    echo restart
 }
 
 # lm_restart: the booth reset sequence (spec section 10). A host with no
@@ -270,6 +276,23 @@ lm_restart() {
     systemctl stop "$lm"
     [ -z "$si" ] || systemctl kill -s USR2 "$si"
     systemctl start "$lm"
+}
+
+# start_groups <components>: the restart path. Restart the PRE_UNITS of all
+# components, then the launch manager once if the group lm is in the list,
+# then the UNITS of the group units in one call.
+start_groups() {
+    pre= lmc= un=
+    for k; do
+        sv=$(pget "$k" PRE_UNITS); [ -z "$sv" ] || pre="$pre $sv"
+        case $(pget "$k" GROUP) in
+        lm) lmc=1 ;;
+        units) sv=$(pget "$k" UNITS); [ -z "$sv" ] || un="$un $sv" ;;
+        esac
+    done
+    [ -z "$pre" ] || systemctl restart $pre
+    [ -z "$lmc" ] || lm_restart
+    [ -z "$un" ] || systemctl restart $un
 }
 
 # comps: the components that pending names.
@@ -289,29 +312,52 @@ hb_rising() {
     [ $# -eq 2 ] && [ "$2" -gt "$1" ]
 }
 
-# check <since> <components>: one look at the pass conditions (spec section
-# 10). An empty <since> means this boot.
+# check <since> <component>: one look at the pass conditions of one component
+# (spec section 10). An empty <since> means this boot. A key that the profile
+# does not set adds no condition.
 check() {
-    cs=$1; shift
-    for cc; do
-        case $(pget "$cc" KIND) in
-        slot) hb_rising && [ "$(slot_check)" = match ] ;;
-        image)
-            # grep -F finds the ready line anywhere in a journal line.
-            if [ -n "$cs" ]; then cw="-b --since @$cs"; else cw=-b; fi
-            journalctl $cw -t "$(pget "$cc" READY_TAG)" -o cat 2>/dev/null | grep -qF "$(pget "$cc" READY_LINE)" &&
-                [ "$(tagid "$(pget "$cc" IMAGE):latest")" = "$(env_get "$S/$cc/installed.env" image)" ] ;;
-        *) false ;;
-        esac || return 1
+    case $(pget "$2" KIND) in
+    slot) hb_rising && [ "$(slot_check)" = match ]; return ;;
+    image) ;;
+    *) return 1 ;;
+    esac
+    ci=$(env_get "$S/$2/installed.env" image) cr=$(pget "$2" READY_LINE) hl=$(pget "$2" HEALTH)
+    if [ -n "$cr" ]; then
+        # grep -F finds the ready line anywhere in a journal line.
+        if [ -n "$1" ]; then cw="-b --since @$1"; else cw=-b; fi
+        journalctl $cw -t "$(pget "$2" READY_TAG)" -o cat 2>/dev/null | grep -qF "$cr" || return 1
+    fi
+    [ "$(tagid "$(pget "$2" IMAGE):latest")" = "$ci" ] || return 1
+    for cu in $(pget "$2" UNITS); do
+        [ "$(systemctl is-active "$cu" 2>/dev/null)" = active ] || return 1
+    done
+    # A container with no health state prints an empty third field.
+    for ct in $(pget "$2" CONTAINERS); do
+        podman container inspect -f '{{.State.Running}} {{.Image}} {{.State.Health.Status}}' "$ct" 2>/dev/null |
+            { read -r cn cm ch; [ "$cn $cm" = "true $ci" ] && { [ "$hl" != 1 ] || [ "$ch" = healthy ]; }; } ||
+            return 1
     done
 }
 
 # judge <since> <components>: one look, then up to X5H_OTA_TIMEOUT/2 more
-# looks 2 s apart, until all pass (0) or none is left (1). It counts looks, not
-# clock time: the board has no RTC, and chrony steps the clock.
+# looks 2 s apart, until all pass (0) or none is left (1). A component passes
+# after STABLE passing looks in sequence (default 1), and all must pass in the
+# same look. It counts looks, not clock time: the board has no RTC, and chrony
+# steps the clock.
 judge() {
-    jn=$((TIMEOUT / 2))
-    until check "$@"; do
+    js=$1; shift; jn=$((TIMEOUT / 2)) jok=
+    while :; do
+        jall=1 jnew=
+        for jc; do
+            jk=0
+            for o in $jok; do [ "${o%%=*}" != "$jc" ] || jk=${o#*=}; done
+            if check "$js" "$jc"; then jk=$((jk + 1)); else jk=0; fi
+            jst=$(pget "$jc" STABLE)
+            [ "$jk" -ge "${jst:-1}" ] || jall=0
+            jnew="$jnew $jc=$jk"
+        done
+        jok=$jnew
+        [ "$jall" = 0 ] || return 0
         [ "$jn" -gt 0 ] || return 1
         jn=$((jn - 1)); sleep 2
     done
@@ -367,7 +413,7 @@ roll() {
 # leaves the check to verify at the next boot.
 begin() {
     if [ "$(start_kind $(comps))" = restart ]; then
-        since=$(date +%s); lm_restart; settle "$1" "$since" # settle never returns
+        since=$(date +%s); start_groups $(comps); settle "$1" "$since" # settle never returns
     fi
     if [ "$failed" = 1 ]; then m="X5H_OTA_FAIL $1 reason=verify_failed"; else m="X5H_OTA_PASS $1"; fi
     if [ "$1" = verify ]; then echo "$m"; systemctl reboot; exit 1; fi
