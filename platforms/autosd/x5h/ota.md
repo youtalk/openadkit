@@ -2,10 +2,12 @@
 
 This document is the contract between an update agent and the hook `/usr/sbin/x5h-ota`. The update agent is the program that gets an update from a server and puts it on the board. The agent needs only this document. It does not need the hook source.
 
-The hook runs as root. It updates three things on the board in the demo role:
+The hook runs as root. It updates five things on the board in the demo role:
 
 - The VisionPilot container image `localhost/x5h-visionpilot:latest`.
 - The dashboard container image `localhost/x5h-dashboard:latest`. It serves the ADAS dashboard page on port 8070 of the board.
+- The camera container image `localhost/x5h-image-republish:latest`. The launch manager starts it.
+- The demo bridge image `localhost/x5h-demo-bridge:latest`. It runs the units `x5h-demo-bridge.service`, `x5h-demo-restamp.service` and `x5h-demo-hb.service`.
 - The CR52 realtime firmware, which is the payload in the CR52 boot slot and the ELF file `/lib/firmware/actuation_x5h.elf`.
 
 The hook does not update the kernel, the root file system, the device tree or U-Boot. For those, the hook has no command.
@@ -20,7 +22,7 @@ The directory holds the file `host.conf` and one file `<component>.conf` for eac
 
 | Key | Meaning |
 |---|---|
-| `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot score dashboard` |
+| `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot camera score bridge dashboard` |
 | `LM_UNIT` | The launch manager unit, `score-lm.service` in the demo profile |
 | `SI_LINK_UNIT` | The unit that gets the `USR2` signal at a restart of the launch manager, `x5h-si-link.service` in the demo profile. Its journal also holds the CR52 heartbeat. An empty value means that the host has no Safety Island link. Then the restart sends no signal |
 
@@ -189,6 +191,8 @@ For each component that `pending` names, the check needs these conditions:
 - `cr52`: the journal of `x5h-si-link.service` in this boot shows two `hb seq=` lines with a rising number, and `slot=match` holds. The hook does not read `fault=`.
 - `visionpilot`: the journal of this boot shows the backend ready line `[MergedBackend] Ready` after the start, and `localhost/x5h-visionpilot:latest` is the installed image.
 - `dashboard`: `x5h-dashboard.service` is active, and the container `x5h-dashboard` runs `localhost/x5h-dashboard:latest` with the health state `healthy`. The hook restarts only this unit. The launch manager keeps running, and the vehicle does not stop.
+- `camera`: the container `x5h-image-republish` runs `localhost/x5h-image-republish:latest`. The launch manager starts the container, so the hook restarts the launch manager (see Start groups above).
+- `bridge`: the three units are active. The containers `x5h-demo-bridge`, `x5h-demo-restamp` and `x5h-demo-hb` run `localhost/x5h-demo-bridge:latest` in 5 looks in sequence. The hook restarts the three units with one command. The launch manager keeps running.
 - Any other `image` component: the conditions of its check keys (see Profile above).
 - A `files` component: `files=match`, and the conditions of its check keys.
 

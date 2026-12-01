@@ -1071,6 +1071,14 @@ not run, it regenerates the units itself. `x5h-mrm-demo.sh` uses the same recove
 | `score-datarouter.service` | The S-CORE datarouter. It sends the launch manager logs as DLT to rog-amd (192.168.0.1, UDP 3490). |
 | `score-lm.service` | The S-CORE launch manager. It starts and supervises the camera and VisionPilot containers. See "S-CORE launch manager" below. |
 
+### The demo bridge image
+
+The three units `x5h-demo-bridge`, `x5h-demo-restamp` and `x5h-demo-hb` run the image `localhost/x5h-demo-bridge:latest`. It holds `vp_heartbeat.py`, `control_restamp.py` and `bridge-demo.yaml`, so one image update carries them. The base image `localhost/openadkit-bridge:latest` exists only on a board, so build the image on a board. Run this in `platforms/autosd/x5h`:
+
+```bash
+podman build -f components/demo/demo-bridge-x5h.containerfile -t localhost/x5h-demo-bridge:latest components
+```
+
 ### S-CORE launch manager
 
 `score-lm.service` runs the Eclipse S-CORE launch manager (LM). The LM starts and supervises the Open AD Kit containers. CI builds its binaries into `score-x5h-aarch64.tar` with `score/build-score.sh`. `stage-board.sh` unpacks the tar to `/usr/local/score` and refuses to continue without it.

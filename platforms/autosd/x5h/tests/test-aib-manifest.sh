@@ -117,4 +117,15 @@ grep -A1 -F "source_path: ../components/demo/x5h-dashboard.container" "$aib" \
 grep -A1 -F "source_path: ../config/ota-profile/demo/dashboard.conf" "$aib" \
     | grep -qF "path: /etc/x5h-ota/profile/dashboard.conf" || fail dashboard_profile_not_installed
 
+for c in camera bridge; do
+    grep -A1 -F "source_path: ../config/ota-profile/demo/$c.conf" "$aib" \
+        | grep -qF "path: /etc/x5h-ota/profile/$c.conf" || fail "${c}_profile_not_installed"
+done
+# The bridge units run the demo bridge image, which holds three files, so no unit mounts them.
+for u in bridge restamp hb; do
+    f="$here/../components/demo/x5h-demo-$u.container"
+    grep -qx 'Image=localhost/x5h-demo-bridge:latest' "$f" || fail "bridge_unit_image_$u"
+    ! grep -qE '^Volume=.*(vp_heartbeat\.py|control_restamp\.py|bridge-demo\.yaml)' "$f" || fail "bridge_unit_mount_$u"
+done
+
 echo "TEST_PASS $name"
