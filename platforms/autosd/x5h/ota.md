@@ -2,9 +2,10 @@
 
 This document is the contract between an update agent and the hook `/usr/sbin/x5h-ota`. The update agent is the program that gets an update from a server and puts it on the board. The agent needs only this document. It does not need the hook source.
 
-The hook runs as root. It updates two things on the board in the demo role:
+The hook runs as root. It updates three things on the board in the demo role:
 
 - The VisionPilot container image `localhost/x5h-visionpilot:latest`.
+- The dashboard container image `localhost/x5h-dashboard:latest`. It serves the ADAS dashboard page on port 8070 of the board.
 - The CR52 realtime firmware, which is the payload in the CR52 boot slot and the ELF file `/lib/firmware/actuation_x5h.elf`.
 
 The hook does not update the kernel, the root file system, the device tree or U-Boot. For those, the hook has no command.
@@ -19,7 +20,7 @@ The directory holds the file `host.conf` and one file `<component>.conf` for eac
 
 | Key | Meaning |
 |---|---|
-| `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot` |
+| `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot dashboard` |
 | `LM_UNIT` | The launch manager unit, `score-lm.service` in the demo profile |
 | `SI_LINK_UNIT` | The unit that gets the `USR2` signal at a restart of the launch manager, `x5h-si-link.service` in the demo profile. Its journal also holds the CR52 heartbeat. An empty value means that the host has no Safety Island link. Then the restart sends no signal |
 
@@ -166,6 +167,7 @@ For each component that `pending` names, the check needs these conditions:
 
 - `cr52`: the journal of `x5h-si-link.service` in this boot shows two `hb seq=` lines with a rising number, and `slot=match` holds. The hook does not read `fault=`.
 - `visionpilot`: the journal of this boot shows the backend ready line `[MergedBackend] Ready` after the start, and `localhost/x5h-visionpilot:latest` is the installed image.
+- `dashboard`: `x5h-dashboard.service` is active, and the container `x5h-dashboard` runs `localhost/x5h-dashboard:latest` with the health state `healthy`. The hook restarts only this unit. The launch manager keeps running, and the vehicle does not stop.
 - Any other `image` component: the conditions of its check keys (see Profile above).
 
 The hook looks up to 61 times, 2 s apart, which is about 120 s. It counts looks, not clock time. The board has no RTC, and chrony can step its clock. In each look, the hook checks every pending component. A component passes after `STABLE` passing looks in sequence. A failed look sets its count back to 0. All pending components must pass in the same look.
@@ -225,6 +227,8 @@ The last row happens if the launch manager is not active after the first failed 
 If `activate` fails before or during the change, with any reason of the table above except `verify_failed` and `rollback_failed`, the hook puts back everything it changed. It prints no `X5H_OTA_REBOOT_REQUIRED`. The staged components stay staged, and `status` shows `staged`. The agent can run `activate` again, or `rollback` to discard the stage.
 
 If the put-back itself fails, the reason is `rollback_failed`, and the component shows `rollback_failed`.
+
+If the dashboard fails its check, the hook restores the previous image and restarts the unit once. The recovery of `dashboard` is the same as for the other components of the group `units` (see Activate with a restart above).
 
 ### Rollback
 

@@ -28,8 +28,9 @@ printf '#!/bin/sh\necho "quadlet $*" >> "$LOG"\n' > "$tmp/quadlet"
 chmod +x "$tmp/systemctl" "$tmp/quadlet"
 run() { LOG="$tmp/log" SYSTEMCTL="$tmp/systemctl" QUADLET="$tmp/quadlet" bash "$s"; }
 : > "$tmp/log"; out=$(KNOWN=1 run) || fail "good_failed $out"
-exact "$out" 'X5H_DEMO_UP units=6' pass_marker
-order=$(grep '^start' "$tmp/log" | tr '\n' ' ')
+exact "$out" 'X5H_DEMO_UP units=6' pass_marker_with_dashboard
+[ "$(grep '^start' "$tmp/log" | tail -n 1)" = 'start x5h-dashboard.service' ] || fail dashboard_not_last
+order=$(grep '^start' "$tmp/log" | grep -v dashboard | tr '\n' ' ')
 [ "$order" = "start x5h-si-link.service start x5h-demo-bridge.service start x5h-demo-restamp.service start x5h-demo-hb.service start score-datarouter.service start score-lm.service " ] || fail "order=$order"
 grep -q '^quadlet' "$tmp/log" && fail regenerated_when_known
 : > "$tmp/log"; out=$(KNOWN=0 run) || fail "regen_failed $out"
@@ -44,5 +45,13 @@ exact "$out" 'X5H_DEMO_UP_FAIL reason=x5h-demo-hb.service' fail_reason
 # unit never became active and fail, naming that unit.
 : > "$tmp/log"; out=$(KNOWN=1 INACTIVE=x5h-si-link.service run) && fail condition_skip_hidden
 exact "$out" 'X5H_DEMO_UP_FAIL reason=x5h-si-link.service' condition_skip_reason
+
+# The dashboard is extra: a failed start or an inactive unit only warns.
+: > "$tmp/log"; out=$(KNOWN=1 FAILING=x5h-dashboard.service run) || fail dashboard_fatal
+exact "$out" 'X5H_DEMO_UP_WARN reason=x5h-dashboard.service
+X5H_DEMO_UP units=6' dashboard_warn
+: > "$tmp/log"; out=$(KNOWN=1 INACTIVE=x5h-dashboard.service run) || fail dashboard_inactive_fatal
+exact "$out" 'X5H_DEMO_UP_WARN reason=x5h-dashboard.service
+X5H_DEMO_UP units=6' dashboard_inactive_warn
 
 echo "TEST_PASS $name"

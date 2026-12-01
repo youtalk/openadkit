@@ -874,6 +874,17 @@ has 'X5H_OTA_PASS rollback' rollback_units; hasnt X5H_OTA_REBOOT_REQUIRED rollba
 [ "$(webtag)" = OLD ] || fail rollback_units_latest
 run status; has 'X5H_OTA_STATUS component=web version=none state=rolled_back' rollback_units_status
 
+# dashboard_profile: the real dashboard.conf of the demo profile drives a units campaign.
+DD="ghcr.io/youtalk/x5h-dashboard@sha256:$D64"
+reset_case
+mkimg OLD arm64 x5h.ota.component=dashboard org.opencontainers.image.version=v0
+echo OLD > "$T/podman/tags/localhost_x5h-dashboard_latest"
+mkimg D arm64 x5h.ota.component=dashboard org.opencontainers.image.version=v1; ref "$DD" D
+run install dashboard "$DD"; has 'X5H_OTA_PASS install' dashboard_install
+mkdir -p "$T/containers.after.1"; echo 'true D healthy' > "$T/containers.after.1/x5h-dashboard"
+LM_STATE=active run activate; has 'X5H_OTA_PASS activate' dashboard_profile
+[ "$(restarts x5h-dashboard.service)" = 1 ] || fail "dashboard_restart $(sys)"
+
 # Only a units component is pending, so an inactive launch manager needs no reboot.
 reset_case; webup units_lm_inactive; ctr containers.after.1 'true W healthy'
 LM_STATE=inactive run activate; units_ok units_lm_inactive
