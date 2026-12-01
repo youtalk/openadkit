@@ -297,7 +297,7 @@ The packages are `x5h-visionpilot`, `x5h-camera`, `x5h-demo-bridge`, `x5h-dashbo
 X5H_OTA_PUBLISHED component=<component> version=<version> ref=ghcr.io/youtalk/<package>@sha256:<digest>
 ```
 
-For `score`, the script checks the tar on the desktop. Each member must be `score` or lie under `score/`. A member must be a regular file or a directory. If not, the script prints `X5H_OTA_PUBLISH_FAIL reason=bad_tar`. The image holds the tree as `/score`.
+For `score`, the script checks the tar on the desktop. Each member must lie under `score/`. A member must be a regular file or a directory. No name has `..`, a blank, a quote or a backslash. The tar must not hold a member `score` that is a file. If not, the script prints `X5H_OTA_PUBLISH_FAIL reason=bad_tar`. The image holds the tree as `/score`.
 
 Give the `ref` value to the update agent as the `<source>`. If the environment variable `X5H_OTA_ARCHIVE` names a file, the script writes an OCI archive there and pushes nothing. After the first push of each package, make sure in the GitHub package settings that the package is private. Grant the agent's GitHub user read access only.
 

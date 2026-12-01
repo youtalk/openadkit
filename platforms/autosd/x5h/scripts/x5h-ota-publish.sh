@@ -40,18 +40,24 @@ if [ "$kind" = image ]; then
   [ "$arch" = arm64 ] || die bad_arch
   echo "FROM $input" > "$ctx/Containerfile"
 elif [ "$kind" = tar ]; then
-  # Every member is score or under score/, a regular file or a directory, with no .. part.
+  # A directory is listed as score/. A member is a regular file or a directory, under score/,
+  # with no .. part and no blank, quote or backslash in its name (the hook install refuses those).
   names=$(tar -tf "$input" 2>/dev/null) || die bad_tar
   [ -n "$names" ] || die bad_tar
   while IFS= read -r n; do
-    case $n in score | score/*) ;; *) die bad_tar ;; esac
+    case $n in score/ | score/*) ;; *) die bad_tar ;; esac
     case /$n/ in */../*) die bad_tar ;; esac
+    case $n in *[[:space:]\'\"\\]*) die bad_tar ;; esac
   done <<< "$names"
   # The first character of a long listing is the member type.
-  tar -tvf "$input" 2>/dev/null | cut -c1 | grep -qv '[-d]' && die bad_tar
+  types=$(tar -tvf "$input" 2>/dev/null) || die bad_tar
+  while IFS= read -r t; do
+    case $t in -* | d*) ;; *) die bad_tar ;; esac
+  done <<< "$types"
   tar -xf "$input" -C "$ctx" || die bad_tar
+  chmod -R u+rwX "$ctx"
   printf 'FROM scratch\nCOPY score /score/\n' > "$ctx/Containerfile"
-else
+elif [ "$kind" = elf ]; then
   [ -f "$input" ] || die no_elf
   # The slot payload is the first LOAD segment: field 2 is the offset, field 5 the file size.
   read -r off size < <(readelf -lW "$input" | awk '$1 == "LOAD" { print $2, $5; exit }')

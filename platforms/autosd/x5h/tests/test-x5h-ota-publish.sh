@@ -135,7 +135,17 @@ exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_tar' score_link
 echo junk > "$T/junk.tar"
 out=$(run bash "$s" score v1 "$T/junk.tar") && fail score_junk_accepted
 exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_tar' score_junk
-pushed && fail score_bad_pushed
+# bad(): a tar that must give bad_tar and no push.
+badtar() { out=$(run bash "$s" score v1 "$2") && fail "$1_accepted"; exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_tar' "$1"; pushed && fail "$1_pushed"; }
+mk .; echo x > "$T/tar/score/a b"; tar -C "$T/tar" -cf "$T/sp.tar" score; badtar score_space "$T/sp.tar"
+mk .; echo x > "$T/tar/score/a'b"; tar -C "$T/tar" -cf "$T/q.tar" score; badtar score_quote "$T/q.tar"
+mk .; echo x > "$T/tar/score/a\\b"; tar -C "$T/tar" -cf "$T/bs.tar" score; badtar score_backslash "$T/bs.tar"
+mk .; echo x > "$T/tar/score/x"; tar -C "$T/tar" --transform 's|^score/x$|score/../x|' -cf "$T/dd.tar" score; badtar score_dotdot "$T/dd.tar"
+mk .; ln "$T/tar/score/bin/launch_manager" "$T/tar/score/bin/hl"; tar -C "$T/tar" -cf "$T/hl.tar" score; badtar score_hardlink "$T/hl.tar"
+mk .; rm -r "$T/tar/score"; echo x > "$T/tar/score"; tar -C "$T/tar" -cf "$T/file.tar" score; badtar score_is_file "$T/file.tar"
+# A read-only directory still extracts, and the clean-up works.
+mk .; chmod 555 "$T/tar/score/bin"; tar -C "$T/tar" -cf "$T/ro.tar" score; chmod 755 "$T/tar/score/bin"
+out=$(run bash "$s" score v1 "$T/ro.tar") || fail "score_ro out=$out"
 
 # latest, previous and staged are hook tag names, and the archive carries the version as its name.
 for v in 'v1 x' 'v1;reboot' "$(printf 'v1\nstate=ok')" '' "$(printf 'a%.0s' $(seq 65))" latest previous staged; do
