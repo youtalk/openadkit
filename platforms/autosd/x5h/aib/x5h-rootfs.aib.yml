@@ -404,10 +404,14 @@ content:
       path: /etc/containers/systemd/cyclonedds-x5h-demo.xml
     - source_path: ../components/cyclonedds-x5h.xml
       path: /etc/containers/systemd/cyclonedds-x5h.xml
+    - source_path: ../components/demo/H_openlane.yaml
+      path: /etc/containers/systemd/H_openlane.yaml
     - source_path: ../components/scenario/mrm-scenario.yaml
       path: /etc/containers/systemd/mrm-scenario.yaml
     - source_path: ../components/nodes/traj_relay.py
       path: /etc/containers/systemd/traj_relay.py
+    - source_path: ../components/demo/vision_pilot.clips.conf
+      path: /etc/containers/systemd/vision_pilot.clips.conf
     - source_path: ../components/demo/vision_pilot.conf
       path: /etc/containers/systemd/vision_pilot.conf
     - source_path: ../components/demo/vision_pilot_ros2.conf
@@ -420,6 +424,8 @@ content:
       path: /etc/containers/systemd/x5h-dashboard.container
     - source_path: ../components/demo/x5h-demo-restamp.container
       path: /etc/containers/systemd/x5h-demo-restamp.container
+    - source_path: ../components/demo/x5h-source.env
+      path: /etc/containers/systemd/x5h-source.env
     # /var/lib/awf/scenario-sim{,/map} -- the scenario working directory
     # awf-oak-autoware and awf-oak-simulator mount, and the directory the
     # map is staged into -- are created at boot by systemd-tmpfiles rather

@@ -128,4 +128,12 @@ for u in bridge restamp hb; do
     ! grep -qE '^Volume=.*(vp_heartbeat\.py|control_restamp\.py|bridge-demo\.yaml)' "$f" || fail "bridge_unit_mount_$u"
 done
 
+# The source file of the demo role and the two files of the clip source ship
+# in the image. The image starts with the CARLA source.
+for f in vision_pilot.clips.conf H_openlane.yaml x5h-source.env; do
+    grep -A1 -F "source_path: ../components/demo/$f" "$aib" \
+        | grep -qF "path: /etc/containers/systemd/$f" || fail "clip_source_not_installed=$f"
+done
+[ "$(cat "$here/../components/demo/x5h-source.env" 2>/dev/null)" = X5H_SOURCE=carla ] || fail source_file_not_carla
+
 echo "TEST_PASS $name"

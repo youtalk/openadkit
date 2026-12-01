@@ -39,7 +39,7 @@ done
 # /arc_prog_npus itself, so the path is its parent. The artifact set is the
 # one compiled with EP v2.0.1: EP v1.1.0 sets do not run on it.
 grep -q 'arc_prog_npus\|ort-rootfs' <<<"$(code "$board")" && fail board_overrides_arc_set
-for c in vision_pilot.conf vision_pilot.capture.conf; do
+for c in vision_pilot.conf vision_pilot.capture.conf vision_pilot.clips.conf; do
     conf="$here/../components/demo/$c"
     grep -qx 'engine.arc_prog_path *= /npu/ort-2.0.1/binary' "$conf" || fail "arc_prog_path_$c"
     grep -qx 'engine.artifacts_dir *= /npu/perf/merged/v7c64carla_frozen_s3cal_v201_artifacts' "$conf" || fail "artifacts_dir_$c"
@@ -51,6 +51,13 @@ done
 demo_conf="$here/../components/demo/vision_pilot.conf"
 grep -qx 'kms_display *= rcar-vcon' "$demo_conf" || fail demo_conf_kms_display
 grep -qx 'visualization_on *= false' "$demo_conf" || fail demo_conf_visualization_on
+# The clip source: the speed limit of the clips, the HUD and the port of the
+# WebRTC view, and the port of the dashboard feed.
+clips_conf="$here/../components/demo/vision_pilot.clips.conf"
+for line in 'speed_limit              = 33.3' 'visualization_on         = true' \
+            'webrtc_port              = 8081' 'dashboard_port           = 8090'; do
+    grep -qxF -- "$line" "$clips_conf" || fail "clips_conf_${line%% *}"
+done
 # Run the board VisionPilot script with fake systemd-cat and podman.
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/run"
@@ -59,15 +66,39 @@ cat > "$tmp/bin/podman" <<'EOT'
 #!/bin/sh
 echo $$ > "$PIDFILE"
 [ -e "$SCORE_VP_READY_FILE" ] && echo stale > "$STALEFILE"
+printf '%s\n' "$@" > "${ARGSFILE:-/dev/null}"
 exit 0
 EOT
 chmod +x "$tmp/bin/systemd-cat" "$tmp/bin/podman"
 touch "$tmp/run/vp.ready"
 sed -e "s#/usr/bin/systemd-cat#$tmp/bin/systemd-cat#; s#/usr/bin/podman#$tmp/bin/podman#; s#mkdir -p /run/score#mkdir -p $tmp/run#" \
+    -e "s#/etc/containers/systemd/x5h-source.env#$tmp/x5h-source.env#" \
     "$board" > "$tmp/vp.sh"
 PIDFILE="$tmp/pid" STALEFILE="$tmp/stale" SCORE_VP_READY_FILE="$tmp/run/vp.ready" sh "$tmp/vp.sh" &
 spid=$!
 wait "$spid" || fail script_failed
 [ -e "$tmp/stale" ] && fail ready_file_not_removed_before_podman
 [ "$(cat "$tmp/pid")" = "$spid" ] || fail podman_not_execd
+# The source file selects the VisionPilot configuration. Only the exact word
+# "clips" selects the clip source. Another word, or no file, must give the
+# podman arguments of the CARLA source.
+run_src() {  # $1 = the case, $2 = the line of the source file (empty = no file)
+    rm -f "$tmp/x5h-source.env"
+    [ -z "$2" ] || echo "$2" > "$tmp/x5h-source.env"
+    PIDFILE="$tmp/pid" STALEFILE="$tmp/stale" ARGSFILE="$tmp/args.$1" SCORE_VP_READY_FILE="$tmp/run/vp.ready" \
+        sh "$tmp/vp.sh" || fail "$1_script_failed"
+}
+run_src src_clips X5H_SOURCE=clips
+run_src src_carla X5H_SOURCE=carla
+run_src src_missing ''
+run_src src_unknown X5H_SOURCE=video
+etc=/etc/containers/systemd; cfg=/usr/share/visionpilot/config
+grep -qxF "$etc/vision_pilot.clips.conf:$cfg/vision_pilot.conf:ro,z" "$tmp/args.src_clips" || fail src_clips_conf
+grep -qxF "$etc/H_openlane.yaml:$cfg/H.yaml:ro,z" "$tmp/args.src_clips" || fail src_clips_homography
+# podman refuses two mounts on one path.
+grep -qxF "$etc/vision_pilot.conf:$cfg/vision_pilot.conf:ro,z" "$tmp/args.src_clips" && fail src_clips_two_confs
+grep -qxF "$etc/vision_pilot.conf:$cfg/vision_pilot.conf:ro,z" "$tmp/args.src_carla" || fail src_carla_conf
+grep -q 'H\.yaml\|clips\.conf' "$tmp/args.src_carla" && fail src_carla_clip_mounts
+cmp -s "$tmp/args.src_carla" "$tmp/args.src_missing" || fail src_missing_differs
+cmp -s "$tmp/args.src_carla" "$tmp/args.src_unknown" || fail src_unknown_differs
 echo "TEST_PASS $name"
