@@ -1350,4 +1350,22 @@ run verify; [ "$out" = 'X5H_OTA_FAIL verify reason=verify_failed' ] || fail "twi
 [ ! -e "$(ST pending)" ] || fail twin_verify_same_boot_pending
 run status; has 'X5H_OTA_STATUS component=visionpilot version=none state=rolled_back' twin_verify_same_boot_status
 unset PROFILE
+
+# ---- the twin bridge profile (plan 3) ----
+twinbr() { cp -r "$here/../config/ota-profile/twin-bridge" "$T/twin-bridge"; PROFILE=$T/twin-bridge; }
+# twin_ctrs <dir> <image>: the three twin bridge containers, running <image>, in $T/<dir>.
+twin_ctrs() { mkdir -p "$T/$1"; for c in twin-demo-bridge twin-demo-restamp twin-demo-hb; do echo "true $2" > "$T/$1/$c"; done; }
+reset_case; twinbr; run status
+[ "$out" = 'X5H_OTA_STATUS component=bridge version=none state=ok' ] || fail "twin_bridge_status out=$out"
+run install cr52 "$CD"; bad install bad_component twin_bridge_cr52
+reset_case; twinbr; stage bridge x5h-twin-bridge x5h-demo-bridge OLD B
+twin_ctrs containers.after.1 B; twin_ctrs containers.after.2 OLD
+TIMEOUT=20 run activate; has 'X5H_OTA_PASS activate' twin_bridge; hasnt X5H_OTA_REBOOT_REQUIRED twin_bridge_reboot
+[ "$(sys | grep -cx 'restart twin-demo-bridge.service twin-demo-restamp.service twin-demo-hb.service')" = 1 ] || fail "twin_bridge_restart $(sys)"
+! grep -q score-lm "$T/systemctl.log" || fail twin_bridge_lm
+reset_case; twinbr; stage bridge x5h-twin-bridge x5h-demo-bridge OLD B
+twin_ctrs containers.after.1 B; twin_ctrs containers.after.2 OLD
+mkdir -p "$T/containers.sleep.2"; echo 'false B' > "$T/containers.sleep.2/twin-demo-hb"
+TIMEOUT=20 run activate; bad activate verify_failed twin_bridge_loop
+unset PROFILE
 exit 0 # the outer run prints TEST_PASS

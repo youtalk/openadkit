@@ -339,3 +339,32 @@ A person takes over. The hook has removed `pending`, so the next boot runs no ch
 - If `x5h-clips.service` does not start, look at `/etc/containers/systemd/x5h-source.env`. The unit `x5h-clips.container` reads it as its environment file, and it does not start without it. `x5h-score-vp` still starts VisionPilot with the CARLA configuration. Put back the one line `X5H_SOURCE=carla`.
 
 The state stays `rollback_failed` until the next successful `activate`. After a failed campaign, the replaced image has no name. `podman image prune` removes it.
+
+## The digital twin
+
+One hook and one contract serve the board and the two hosts of the digital twin. Only the profile differs. Every statement above about the board stays true for the board.
+
+| Host | Profile directory | Components | Architecture | Boot check unit |
+|---|---|---|---|---|
+| EC2 (the CARLA host) | `twin-app` | `visionpilot`, `camera`, `score` | x86_64 | none |
+| Corellium VM | `twin-bridge` | `bridge` | arm64 | `twin-ota-verify.service` |
+
+On both hosts, the hook is `/usr/local/sbin/x5h-ota` and the profile is in `/etc/x5h-ota/profile`. The boot check unit is in the repository `tier4/ces2027-demo`, in `digital-twin/vm/`. EC2 has none, because its launch manager does not start at boot.
+
+The twin profiles differ from the demo profile in these points:
+
+- `REPO` names the packages `x5h-twin-visionpilot`, `x5h-twin-camera`, `x5h-twin-score` and `x5h-twin-bridge`.
+- `ARCH` is `amd64` on EC2 and `arm64` on the VM.
+- The twin has no Safety Island signal, so `SI_LINK_UNIT` is empty.
+- The units and containers have the names `twin-demo-bridge`, `twin-demo-restamp` and `twin-demo-hb` on the VM.
+- `LM_AT_BOOT` is `no` on EC2.
+
+No twin host prints `X5H_OTA_REBOOT_REQUIRED`. EC2 has no `reboot` component and `LM_AT_BOOT=no`. The VM has only the group `units`.
+
+On EC2, `activate` of a staged component of the group `lm` fails with `X5H_OTA_FAIL activate reason=lm_down` while `score-lm.service` is not active. The hook changes nothing, and the staged state stays. Start the twin, and run `activate` again.
+
+If EC2 stops during a campaign, `status` shows `verifying` or `rolling_back`. Every command except `status` and `verify` then fails with `verify_pending`. Start the twin, and check that the VPN interface `tap0` is up. Then run `x5h-ota verify`. It restarts the launch manager and judges the pending components in the same call. Running `twin-demo.sh reset` first also works.
+
+The twin artifacts are OCI archive files that the twin hosts make. No twin host has a registry credential, so the agent gives the hook a file as the `<source>`. The VM disk has 16 GB and cannot grow. Keep the number of stored images low.
+
+The hook does not update the twin Safety Island, the twin exec scripts in `/usr/local/sbin` or the unit files.
