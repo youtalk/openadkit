@@ -51,7 +51,7 @@ The artifact is an image that holds the tree as the directory `/<component>`. `i
 
 `activate` removes an old `<DIR>.previous`. Then it renames `<DIR>` to `<DIR>.previous`, and `<DIR>.staged` to `<DIR>`. Each rename is atomic, because the three directories are on one file system. `<DIR>` must exist before the first `activate`. The first `activate` records the tree in `<DIR>` as version `none`.
 
-A restore renames `<DIR>` to `<DIR>.staged` and then `<DIR>.previous` to `<DIR>`. A power cut between the two renames of `activate` leaves no `<DIR>`. The check at the next boot then fails, and the restore does only the second rename. If `<DIR>.previous` does not exist, the restore fails, and the result is `rollback_failed`.
+A restore renames `<DIR>` to `<DIR>.staged` and then `<DIR>.previous` to `<DIR>`. A power cut between the two renames of `activate` leaves no `<DIR>`. The check at the next boot then fails, and the restore does only the second rename. If the tree hash of `<DIR>` already equals the recorded previous tree, the restore renames nothing. This is the state after a power cut before the renames of `activate`, or after the renames of a restore. If `<DIR>.previous` does not exist, the restore fails, and the result is `rollback_failed`.
 
 ### Start groups
 
@@ -75,7 +75,7 @@ Every command fails with `reason=no_profile` in these cases. The hook then chang
 - `host.conf` is missing, or `COMPONENTS` is empty.
 - A component of `COMPONENTS` has no file.
 - `KIND`, `GROUP` or `ARCH` has a value that is not in the table above.
-- `DIR` of a `files` component is not an absolute path.
+- `DIR` of a `files` component is not an absolute path, or it ends with `/`.
 - The profile has more than one `slot` component.
 
 ## Commands
@@ -115,7 +115,7 @@ The hook trusts nothing in the source. A digest proves that the bytes are the pu
 - For `cr52`, the payload fits in the slot extent. If not, `too_large`.
 - For `cr52`, the first 32 bytes of the payload are a Cortex-R52 vector table. If not, `no_vector_table`.
 - For `cr52`, the ELF starts with the ELF magic bytes. If not, `no_elf_magic`.
-- For a `files` component, `/<component>` is a directory. It holds only regular files and directories, and no name has a space or a new line. If not, `bad_tree`.
+- For a `files` component, `/<component>` is a directory. It holds only regular files and directories. No name has a space, a tab, a new line, a quote or a backslash. If not, `bad_tree`.
 - For a `files` component, the tree is at most `X5H_OTA_FILES_MAX` bytes. The default is 268435456 (256 MiB). If not, `too_large`.
 - For a `files` component, each file of `ELF_FILES` starts with the ELF magic bytes and has the machine of `ARCH`. Each file of `REQUIRED_FILES` exists. If not, `bad_tree`.
 
@@ -178,7 +178,7 @@ A state other than `verifying` or `rolling_back` is final. The first rule that a
 
 The `slot=` field appears only on the `cr52` line, and only if a CR52 version is installed. The value `match` means that the slot bytes and the ELF on Linux equal the recorded version. The value `mismatch` means that they differ, or that the hook cannot check them.
 
-The `files=` field appears only on the line of a `files` component with an installed version. The value `match` means that the tree hash of `<DIR>` equals the recorded hash. Otherwise, the value is `mismatch`.
+The `files=` field appears only on the line of a `files` component with a recorded version. The first `activate` records one, also `none`. The value `match` means that the tree hash of `<DIR>` equals the recorded hash. Otherwise, the value is `mismatch`.
 
 ## The pending check
 

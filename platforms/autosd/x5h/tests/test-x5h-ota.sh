@@ -172,13 +172,20 @@ fi
 exec /bin/cp "$@"
 EOF2
 # mv: with $T/mvfail, a move of $T/fsdir.staged fails. With $T/mvcut, a move
-# of $T/fsdir kills the hook (the parent) right after it, once.
+# of the path in it ($T/fsdir if empty) kills the hook (the parent) right
+# after it, once.
 cat > "$tmp/fakes/mv" <<'EOF2'
 #!/bin/sh
 [ ! -f "$T/mvfail" ] || [ "$1" != "$T/fsdir.staged" ] || exit 1
 /bin/mv "$@" || exit 1
-if [ -f "$T/mvcut" ] && [ "$1" = "$T/fsdir" ]; then rm -f "$T/mvcut"; kill -9 "$PPID"; fi
+if c=$(cat "$T/mvcut" 2>/dev/null) && [ "$1" = "${c:-$T/fsdir}" ]; then /bin/rm -f "$T/mvcut"; kill -9 "$PPID"; fi
 exit 0
+EOF2
+# rm: with $T/rmcut, the removal of $T/fsdir.previous kills the hook before it starts.
+cat > "$tmp/fakes/rm" <<'EOF2'
+#!/bin/sh
+if [ -f "$T/rmcut" ] && [ "$2" = "$T/fsdir.previous" ]; then /bin/rm -f "$T/rmcut"; kill -9 "$PPID"; exit 1; fi
+exec /bin/rm "$@"
 EOF2
 chmod +x "$tmp/fakes/"*
 
@@ -995,6 +1002,9 @@ run rollback; has 'X5H_OTA_PASS rollback' fs_rollback_staged
 # The hook removes <DIR>.staged, so a relative DIR is no profile.
 reset_case; sed -i 's/^DIR=.*/DIR=fsdir/' "$T/profile/fs.conf"
 run status; bad status no_profile fs_relative_dir
+# A trailing / puts <DIR>.staged inside the live tree.
+sed -i "s|^DIR=.*|DIR=$T/fsdir/|" "$T/profile/fs.conf"
+run status; bad status no_profile fs_trailing_slash
 
 reset_case; mkfs F v1; ref "$FD" F; mv "$(FT bin/a)" "$T/a.elf"; ln -s "$T/a.elf" "$(FT bin/a)"
 fsbad fs_symlink bad_tree
@@ -1009,6 +1019,11 @@ reset_case; mkfs F v1; ref "$FD" F; sed -i 's/^REQUIRED_FILES=.*/& etc\/d.bin/' 
 fsbad fs_missing_second bad_tree
 reset_case; mkfs F v1; ref "$FD" F; echo x > "$(FT 'etc/a b')"
 fsbad fs_space bad_tree
+# A quote or a backslash stops xargs of the tree hash early.
+for n in "b'c" 'b"c' 'b\c'; do
+    reset_case; mkfs F v1; ref "$FD" F; echo x > "$(FT "etc/$n")"
+    fsbad "fs_quote[$n]" bad_tree
+done
 reset_case; mkfs F v1; ref "$FD" F
 X5H_OTA_FILES_MAX=10 fsbad fs_too_large too_large
 reset_case; mkfs F v1; ref "$FD" F; : > "$T/cpfail.tree"
@@ -1068,4 +1083,38 @@ LM_STATE=inactive run activate
 has X5H_OTA_REBOOT_REQUIRED fs_reboot_path_marker; has 'X5H_OTA_PASS activate' fs_reboot_path
 vpj journal.boot ready; newboot; run verify
 has 'X5H_OTA_PASS verify' fs_reboot_path_verify
+
+# Power cuts where <DIR> already holds the previous tree: the restore must
+# keep it there and not fail.
+# (a) The first activate, cut before the renames: no <DIR>.previous.
+reset_case; fsup fs_cut_first; : > "$T/rmcut"
+run activate
+[ ! -e "$T/rmcut" ] || fail fs_cut_first_unused
+vpj journal.after.1 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_cut_first
+grep -qx old "$T/fsdir/etc/c.bin" || fail fs_cut_first_tree
+run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_cut_first_status
+
+# (c) A later activate, cut before the old <DIR>.previous goes: <DIR> holds v1,
+# <DIR>.previous the stale old tree. The check fails, and v1 stays.
+reset_case; fsup fs_cut_later; vpj journal.after.1 ready
+LM_STATE=active run activate; has 'X5H_OTA_PASS activate' fs_cut_later_v1
+mkfs G v2; FD2="ghcr.io/youtalk/x5h-fs@sha256:$(printf 'b%.0s' $(seq 64))"; ref "$FD2" G
+run install fs "$FD2"; has 'X5H_OTA_PASS install' fs_cut_later_install
+: > "$T/rmcut"; run activate
+[ ! -e "$T/rmcut" ] || fail fs_cut_later_unused
+vpj journal.after.2 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_cut_later
+grep -qx v1 "$T/fsdir/etc/c.bin" || fail fs_cut_later_tree
+run status; has 'X5H_OTA_STATUS component=fs version=v1 state=rolled_back files=match' fs_cut_later_status
+
+# (b) A cut after both renames of a restore, before installed.env moves.
+reset_case; fsup fs_cut_restore; LM_STATE=inactive run activate; has 'X5H_OTA_PASS activate' fs_cut_restore_act
+echo "$T/fsdir.previous" > "$T/mvcut"; newboot; run verify
+[ ! -e "$T/mvcut" ] || fail fs_cut_restore_unused
+grep -qx old "$T/fsdir/etc/c.bin" && [ ! -e "$T/fsdir.previous" ] || fail fs_cut_restore_state
+vpj journal.after.1 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_cut_restore
+grep -qx old "$T/fsdir/etc/c.bin" || fail fs_cut_restore_tree
+run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_cut_restore_status
 exit 0 # the outer run prints TEST_PASS

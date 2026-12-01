@@ -35,8 +35,9 @@ profile_load() {
         [ -f "$PROFILE/$c.conf" ] || return 1
         case $(pget "$c" KIND) in
         image) ;;
-        # The hook removes <DIR>.staged and <DIR>.previous: DIR must be absolute.
-        files) case $(pget "$c" DIR) in /?*) ;; *) return 1 ;; esac ;;
+        # The hook removes <DIR>.staged and <DIR>.previous: DIR must be absolute,
+        # with no trailing / (that puts <DIR>.staged inside the tree).
+        files) case $(pget "$c" DIR) in */) return 1 ;; /?*) ;; *) return 1 ;; esac ;;
         slot) [ -z "$SL" ] || return 1; SL=$c ;;
         *) return 1 ;;
         esac
@@ -144,9 +145,10 @@ stage_files() {
     mkdir -p "$S/$1" && rm -f "$S/$1/staged.env" && rm -rf "$d.staged" || { reason=state_write; return 1; }
     mnt=$(podman image mount "$2" 2>/dev/null) || { reason=mount_failed; return 1; }
     # The source is not trusted: only regular files and directories, and no
-    # blank in a name (xargs of tree_hash splits on blanks).
-    [ -d "$mnt/$1" ] && [ -z "$(find "$mnt/$1" ! -type f ! -type d -o -name '*[[:space:]]*' 2>/dev/null | head -n 1)" ] ||
-        { reason=bad_tree; return 1; }
+    # blank, quote or backslash in a name (xargs of tree_hash splits on blanks
+    # and stops early at a quote or a backslash).
+    [ -d "$mnt/$1" ] && [ -z "$(find "$mnt/$1" ! -type f ! -type d -o -name '*[[:space:]]*' \
+        -o -name "*['\"]*" -o -name '*\\*' 2>/dev/null | head -n 1)" ] || { reason=bad_tree; return 1; }
     [ "$(du -sb "$mnt/$1" 2>/dev/null | { read -r n _; echo "$n"; })" -le "$FMAX" ] 2>/dev/null ||
         { reason=too_large; return 1; }
     cp -R "$mnt/$1" "$d.staged" || { reason=state_write; return 1; }
@@ -455,7 +457,11 @@ restore() {
         slot_write "$rd" "$S/$1/previous.bin" || return 1
         cmp -s "$S/$1/previous.elf" "$FW" || cp "$S/$1/previous.elf" "$FW" || return 1 ;;
     image) retag "$(pget "$1" IMAGE):latest" "$(env_get "$rp" image)" || return 1 ;;
-    files) files_back "$(pget "$1" DIR)" || return 1 ;;
+    files)
+        # A cut before the renames of activate, or after those of a restore,
+        # leaves the previous tree in DIR. Then there is nothing to move.
+        rd=$(pget "$1" DIR)
+        [ "$(tree_hash "$rd")" = "$(env_get "$rp" tree)" ] || files_back "$rd" || return 1 ;;
     *) return 1 ;;
     esac
     cp "$rp" "$S/$1/installed.env.tmp" && mv "$S/$1/installed.env.tmp" "$S/$1/installed.env" && sync ||
