@@ -555,17 +555,18 @@ stage_stack() {
 }
 
 check_stack() {
-    # The demo role runs three local images that stage-stack cannot copy from
+    # The demo role runs five local images that stage-stack cannot copy from
     # a registry. VisionPilot and the bridge are loaded by hand, and the camera
     # image is built ON the board from VisionPilot
-    # (components/demo/image-republish-x5h.containerfile). No unit fails at
+    # (components/demo/image-republish-x5h.containerfile). The demo bridge and
+    # the dashboard come from their OTA baselines (ota.md). No unit fails at
     # boot when one is missing: the camera process exits, the launch manager
     # falls back, and VisionPilot stops before its ready line (board 1,
     # 2026-10-27). The remote command exits 30 when an image is missing.
     local bridge out rc=0
     bridge=$(sed -n 's/^BRIDGE_IMAGE=//p' "$X5H/components/awf-oak-x5h.env")
     [ -n "$bridge" ] || die "STAGE_STACKCHECK_FAIL reason=no_bridge_image_in_env"
-    out=$($SSH "m=0; for i in localhost/x5h-visionpilot:latest localhost/x5h-image-republish:latest $bridge; do podman image exists \$i || { echo \"missing \$i\"; m=1; }; done; [ \$m -eq 0 ] || exit 30" 2>&1) || rc=$?
+    out=$($SSH "m=0; for i in localhost/x5h-visionpilot:latest localhost/x5h-image-republish:latest $bridge localhost/x5h-demo-bridge:latest localhost/x5h-dashboard:latest; do podman image exists \$i || { echo \"missing \$i\"; m=1; }; done; [ \$m -eq 0 ] || exit 30" 2>&1) || rc=$?
     relay "$out"
     case "$rc" in
         0)   mark "STAGE_STACKCHECK_PASS" ;;
