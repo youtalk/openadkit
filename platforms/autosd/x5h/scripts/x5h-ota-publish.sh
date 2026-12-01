@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Build the OTA artifacts on the desktop and push them (or save them as OCI
 # archive files). Usage:
-#   x5h-ota-publish.sh visionpilot <version> <base-image-ref>
+#   x5h-ota-publish.sh <visionpilot|camera|bridge|dashboard> <version> <base-image-ref>
 #   x5h-ota-publish.sh cr52 <version> <actuation_x5h.elf>
+#   x5h-ota-publish.sh score <version> <score-x5h-aarch64.tar>
 # Env: X5H_OTA_REGISTRY (default ghcr.io/youtalk), X5H_OTA_ARCHIVE (file: save, no push).
 # The push uses the desktop's existing `podman login` store. No credential is read here.
 set -euo pipefail
@@ -16,8 +17,12 @@ die() { echo "X5H_OTA_PUBLISH_FAIL reason=$1"; exit 1; }
 [ $# -eq 3 ] || die usage
 component=$1; version=$2; input=$3
 case $component in
-  visionpilot) pkg=x5h-visionpilot ;;
-  cr52) pkg=x5h-cr52-si ;;
+  visionpilot) pkg=x5h-visionpilot kind=image ;;
+  camera) pkg=x5h-camera kind=image ;;
+  bridge) pkg=x5h-demo-bridge kind=image ;;
+  dashboard) pkg=x5h-dashboard kind=image ;;
+  cr52) pkg=x5h-cr52-si kind=elf ;;
+  score) pkg=x5h-score kind=tar ;;
   *) die usage ;;
 esac
 # A case pattern plus a length check: grep tests each line alone and would accept a new line.
@@ -30,11 +35,29 @@ case $version in latest | previous | staged) die bad_version ;; esac
 ctx=$(mktemp -d); trap 'rm -rf "$ctx"' EXIT
 labels=(--label "org.opencontainers.image.version=$version" --label "x5h.ota.component=$component")
 
-if [ "$component" = visionpilot ]; then
+if [ "$kind" = image ]; then
   arch=$(podman image inspect -f '{{.Architecture}}' "$input") || die inspect_failed
   [ "$arch" = arm64 ] || die bad_arch
   echo "FROM $input" > "$ctx/Containerfile"
-else
+elif [ "$kind" = tar ]; then
+  # A directory is listed as score/. A member is a regular file or a directory, under score/,
+  # with no .. part and no blank, quote or backslash in its name (the hook install refuses those).
+  names=$(tar -tf "$input" 2>/dev/null) || die bad_tar
+  [ -n "$names" ] || die bad_tar
+  while IFS= read -r n; do
+    case $n in score/ | score/*) ;; *) die bad_tar ;; esac
+    case /$n/ in */../*) die bad_tar ;; esac
+    case $n in *[[:space:]\'\"\\]*) die bad_tar ;; esac
+  done <<< "$names"
+  # The first character of a long listing is the member type.
+  types=$(tar -tvf "$input" 2>/dev/null) || die bad_tar
+  while IFS= read -r t; do
+    case $t in -* | d*) ;; *) die bad_tar ;; esac
+  done <<< "$types"
+  tar -xf "$input" -C "$ctx" || die bad_tar
+  chmod -R u+rwX "$ctx"
+  printf 'FROM scratch\nCOPY score /score/\n' > "$ctx/Containerfile"
+elif [ "$kind" = elf ]; then
   [ -f "$input" ] || die no_elf
   # The slot payload is the first LOAD segment: field 2 is the offset, field 5 the file size.
   read -r off size < <(readelf -lW "$input" | awk '$1 == "LOAD" { print $2, $5; exit }')

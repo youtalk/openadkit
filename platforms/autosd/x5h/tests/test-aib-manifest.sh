@@ -111,4 +111,21 @@ grep -qx 'enable x5h-ota-verify.service' "$here/../config/80-x5h.preset" || fail
 grep -qxF 'Requires=dev-disk-by\x2dpath-platform\x2dc0a80000.ufs\x2dscsi\x2d0:0:0:0.device' \
     "$here/../config/x5h-ota-verify.service" || fail ota_unit_runs_without_ufs0
 
+# The dashboard unit and its profile file ship in the image.
+grep -A1 -F "source_path: ../components/demo/x5h-dashboard.container" "$aib" \
+    | grep -qF "path: /etc/containers/systemd/x5h-dashboard.container" || fail dashboard_unit_not_installed
+grep -A1 -F "source_path: ../config/ota-profile/demo/dashboard.conf" "$aib" \
+    | grep -qF "path: /etc/x5h-ota/profile/dashboard.conf" || fail dashboard_profile_not_installed
+
+for c in camera bridge; do
+    grep -A1 -F "source_path: ../config/ota-profile/demo/$c.conf" "$aib" \
+        | grep -qF "path: /etc/x5h-ota/profile/$c.conf" || fail "${c}_profile_not_installed"
+done
+# The bridge units run the demo bridge image, which holds three files, so no unit mounts them.
+for u in bridge restamp hb; do
+    f="$here/../components/demo/x5h-demo-$u.container"
+    grep -qx 'Image=localhost/x5h-demo-bridge:latest' "$f" || fail "bridge_unit_image_$u"
+    ! grep -qE '^Volume=.*(vp_heartbeat\.py|control_restamp\.py|bridge-demo\.yaml)' "$f" || fail "bridge_unit_mount_$u"
+done
+
 echo "TEST_PASS $name"

@@ -1,0 +1,19 @@
+[Unit]
+Description=X5H CES 2027 demo ADAS dashboard page
+ConditionKernelCommandLine=x5h.role=demo
+
+[Install]
+WantedBy=multi-user.target
+
+[Container]
+Network=host
+ContainerName=x5h-dashboard
+Image=localhost/x5h-dashboard:latest
+# See the Pull=never note in awf-oak-autoware.container.
+Pull=never
+HealthCmd=wget -q -O /dev/null http://127.0.0.1:8070/
+HealthInterval=5s
+
+[Service]
+Restart=on-failure
+RestartSec=5

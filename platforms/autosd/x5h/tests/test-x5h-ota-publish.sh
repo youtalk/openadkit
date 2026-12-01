@@ -69,6 +69,16 @@ exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=source_label' vp_source
 pushed && fail vp_source_pushed
 out=$(SRC_LABEL='<no value>' run bash "$s" visionpilot v1 localhost/x5h-visionpilot:cacr) || fail "no_value_refused out=$out"
 
+for c in camera:x5h-camera bridge:x5h-demo-bridge dashboard:x5h-dashboard; do
+  out=$(run bash "$s" "${c%%:*}" v1 localhost/x:y) || fail "${c%%:*}_failed out=$out"
+  exact "$out" "X5H_OTA_PUBLISHED component=${c%%:*} version=v1 ref=ghcr.io/youtalk/${c##*:}@sha256:$b64" "${c%%:*}_published"
+  grep -q -- "--label x5h.ota.component=${c%%:*}" "$LOG" || fail "${c%%:*}_label"
+  out=$(ARCH=amd64 run bash "$s" "${c%%:*}" v1 localhost/x:y) && fail "${c%%:*}_arch_accepted"
+  exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_arch' "${c%%:*}_arch"
+done
+out=$(run bash "$s" web v1 localhost/x:y) && fail web_accepted
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=usage' web_usage
+
 out=$(run bash "$s" cr52 v1 "$T/fw.elf") || fail "cr52_push rc out=$out"
 exact "$out" "X5H_OTA_PUBLISHED component=cr52 version=v1 ref=ghcr.io/youtalk/x5h-cr52-si@sha256:$b64" cr52_push
 cmp -s "$T/ctx.0/slot.bin" "$T/want.bin" || fail slot_bytes
@@ -107,6 +117,35 @@ grep -q '^build' "$LOG" && fail prefix_built
 head -c 6000 "$T/fw.elf" > "$T/short.elf"
 out=$(run bash "$s" cr52 v1 "$T/short.elf") && fail short_accepted
 exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=short_payload' short_payload
+
+# score: a tar of the tree score/. The Containerfile copies it, and bad tars are refused.
+mk() { rm -rf "$T/tar"; mkdir -p "$T/tar/score/bin" "$T/tar/$1"; echo x > "$T/tar/score/bin/launch_manager"; }
+mk .; tar -C "$T/tar" -cf "$T/ok.tar" score
+out=$(run bash "$s" score v1 "$T/ok.tar") || fail "score_push rc out=$out"
+exact "$out" "X5H_OTA_PUBLISHED component=score version=v1 ref=ghcr.io/youtalk/x5h-score@sha256:$b64" score_push
+[ "$(cat "$T/ctx.0/Containerfile")" = $'FROM scratch\nCOPY score /score/' ] || fail score_containerfile
+[ -f "$T/ctx.0/score/bin/launch_manager" ] || fail score_tree
+grep -q -- '--label x5h.ota.component=score' "$LOG" || fail score_label
+mk other; echo x > "$T/tar/other/f"; tar -C "$T/tar" -cf "$T/out.tar" score other
+out=$(run bash "$s" score v1 "$T/out.tar") && fail score_outside_accepted
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_tar' score_outside
+mk .; ln -s launch_manager "$T/tar/score/bin/link"; tar -C "$T/tar" -cf "$T/link.tar" score
+out=$(run bash "$s" score v1 "$T/link.tar") && fail score_link_accepted
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_tar' score_link
+echo junk > "$T/junk.tar"
+out=$(run bash "$s" score v1 "$T/junk.tar") && fail score_junk_accepted
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_tar' score_junk
+# bad(): a tar that must give bad_tar and no push.
+badtar() { out=$(run bash "$s" score v1 "$2") && fail "$1_accepted"; exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_tar' "$1"; pushed && fail "$1_pushed"; }
+mk .; echo x > "$T/tar/score/a b"; tar -C "$T/tar" -cf "$T/sp.tar" score; badtar score_space "$T/sp.tar"
+mk .; echo x > "$T/tar/score/a'b"; tar -C "$T/tar" -cf "$T/q.tar" score; badtar score_quote "$T/q.tar"
+mk .; echo x > "$T/tar/score/a\\b"; tar -C "$T/tar" -cf "$T/bs.tar" score; badtar score_backslash "$T/bs.tar"
+mk .; echo x > "$T/tar/score/x"; tar -C "$T/tar" --transform 's|^score/x$|score/../x|' -cf "$T/dd.tar" score; badtar score_dotdot "$T/dd.tar"
+mk .; ln "$T/tar/score/bin/launch_manager" "$T/tar/score/bin/hl"; tar -C "$T/tar" -cf "$T/hl.tar" score; badtar score_hardlink "$T/hl.tar"
+mk .; rm -r "$T/tar/score"; echo x > "$T/tar/score"; tar -C "$T/tar" -cf "$T/file.tar" score; badtar score_is_file "$T/file.tar"
+# A read-only directory still extracts, and the clean-up works.
+mk .; chmod 555 "$T/tar/score/bin"; tar -C "$T/tar" -cf "$T/ro.tar" score; chmod 755 "$T/tar/score/bin"
+out=$(run bash "$s" score v1 "$T/ro.tar") || fail "score_ro out=$out"
 
 # latest, previous and staged are hook tag names, and the archive carries the version as its name.
 for v in 'v1 x' 'v1;reboot' "$(printf 'v1\nstate=ok')" '' "$(printf 'a%.0s' $(seq 65))" latest previous staged; do

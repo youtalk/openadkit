@@ -2,12 +2,84 @@
 
 This document is the contract between an update agent and the hook `/usr/sbin/x5h-ota`. The update agent is the program that gets an update from a server and puts it on the board. The agent needs only this document. It does not need the hook source.
 
-The hook runs as root. It updates two things on the board in the demo role:
+The hook runs as root. It updates six things on the board in the demo role:
 
 - The VisionPilot container image `localhost/x5h-visionpilot:latest`.
+- The S-CORE files in the directory `/usr/local/score`. They are the launch manager, the datarouter and the files that they read.
+- The dashboard container image `localhost/x5h-dashboard:latest`. It serves the ADAS dashboard page on port 8070 of the board.
+- The camera container image `localhost/x5h-image-republish:latest`. The launch manager starts it.
+- The demo bridge image `localhost/x5h-demo-bridge:latest`. It runs the units `x5h-demo-bridge.service`, `x5h-demo-restamp.service` and `x5h-demo-hb.service`.
 - The CR52 realtime firmware, which is the payload in the CR52 boot slot and the ELF file `/lib/firmware/actuation_x5h.elf`.
 
 The hook does not update the kernel, the root file system, the device tree or U-Boot. For those, the hook has no command.
+
+## Profile
+
+The profile tells the hook which components exist on the host and how to handle each one. The profile is a directory. The default directory is `/etc/x5h-ota/profile`. The environment variable `X5H_OTA_PROFILE` sets a different directory. The rootfs image installs the demo profile from `config/ota-profile/demo` to the default directory. The rest of this document describes the demo profile.
+
+The directory holds the file `host.conf` and one file `<component>.conf` for each component. Each file has `KEY=value` lines. The hook reads them with `sed` and never sources them.
+
+`host.conf` has these keys:
+
+| Key | Meaning |
+|---|---|
+| `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot camera score bridge dashboard` |
+| `LM_UNIT` | The launch manager unit, `score-lm.service` in the demo profile |
+| `SI_LINK_UNIT` | The unit that gets the `USR2` signal at a restart of the launch manager, `x5h-si-link.service` in the demo profile. Its journal also holds the CR52 heartbeat. An empty value means that the host has no Safety Island link. Then the restart sends no signal |
+
+Each component file has these keys:
+
+| Key | Meaning |
+|---|---|
+| `KIND` | `image`, `files` or `slot`. An `image` is a container image. A `files` component is a directory tree on the host (see The files kind below). A `slot` is the CR52 boot slot and its ELF file. A profile has one `slot` component at most |
+| `REPO` | The registry repository that a digest reference must name |
+| `IMAGE` | For `image`: the local name. The hook owns its tags `latest`, `previous` and `staged` |
+| `DIR` | For `files`: the directory on the host. The hook also owns `<DIR>.staged` and `<DIR>.previous` |
+| `ELF_FILES` | For `files`: paths in the tree, separated by spaces. Each one must be an ELF file for `ARCH` |
+| `REQUIRED_FILES` | For `files`: paths in the tree, separated by spaces. Each one must be a regular file |
+| `ARCH` | `arm64` or `amd64`. The image architecture must be this value |
+| `GROUP` | `reboot`, `lm` or `units`. This key tells the hook how to start the component (see Start groups below) |
+| `UNITS` | Units, separated by spaces. The hook restarts them for the group `units`. The check needs each of them active |
+| `PRE_UNITS` | Units, separated by spaces. The hook restarts them before the action of the group |
+| `CONTAINERS` | Containers, separated by spaces. The check needs each of them to run the installed image |
+| `HEALTH` | `1` means that the check needs the podman health state `healthy` for each container of `CONTAINERS` |
+| `READY_TAG`, `READY_LINE` | A journal tag and a text. The check needs the text in a journal line with this tag after the start |
+| `STABLE` | The number of passing looks in sequence that the check needs. The default is 1 |
+
+The check of an `image` component needs its `latest` tag to hold the installed image. The check of a `files` component needs `files=match` (see Status states below). The other keys of the check are `UNITS`, `CONTAINERS`, `HEALTH` and `READY_LINE`. Each key that the file sets adds its condition, in any group. A component with no `READY_LINE` has no ready-line condition. A `slot` component has its own check (see The pending check below).
+
+### The files kind
+
+The artifact is an image that holds the tree as the directory `/<component>`. `install` copies this directory to `<DIR>.staged`. It records the version and a hash of the tree in the staged state. The tree hash is the SHA-256 of the sorted `sha256sum` list of all files.
+
+`activate` removes an old `<DIR>.previous`. Then it renames `<DIR>` to `<DIR>.previous`, and `<DIR>.staged` to `<DIR>`. Each rename is atomic, because the three directories are on one file system. `<DIR>` must exist before the first `activate`. The first `activate` records the tree in `<DIR>` as version `none`.
+
+A restore renames `<DIR>` to `<DIR>.staged` and then `<DIR>.previous` to `<DIR>`. A power cut between the two renames of `activate` leaves no `<DIR>`. The check at the next boot then fails, and the restore does only the second rename. If the tree hash of `<DIR>` already equals the recorded previous tree, the restore renames nothing. This is the state after a power cut before the renames of `activate`, or after the renames of a restore. If `<DIR>.previous` does not exist, the restore fails, and the result is `rollback_failed`.
+
+### Start groups
+
+The hook starts the pending components on one of two paths. It takes the reboot path in two cases:
+
+- A component of the group `reboot` is pending.
+- A component of the group `lm` is pending, and `LM_UNIT` is not active.
+
+In all other cases, the hook takes the restart path. It does these steps in this order:
+
+1. It restarts the `PRE_UNITS` of all pending components.
+2. If a component of the group `lm` is pending, it restarts the launch manager once (see Activate with a restart below).
+3. It restarts the `UNITS` of all pending components of the group `units` in one `systemctl restart`.
+
+Then it judges the start in the same call.
+
+A component that is not in `COMPONENTS` does not exist on the host. `install` refuses it with `bad_component`, and `status` prints no line for it.
+
+Every command fails with `reason=no_profile` in these cases. The hook then changes nothing.
+
+- `host.conf` is missing, or `COMPONENTS` is empty.
+- A component of `COMPONENTS` has no file.
+- `KIND`, `GROUP` or `ARCH` has a value that is not in the table above.
+- `DIR` of a `files` component is not an absolute path, or it ends with `/`.
+- The profile has more than one `slot` component.
 
 ## Commands
 
@@ -20,16 +92,27 @@ The hook does not update the kernel, the root file system, the device tree or U-
 | `x5h-ota verify` | `x5h-ota-verify.service` | Judges the start after an update, at the next boot. The agent never calls it |
 | `x5h-ota init <payload-file>` | administrator, once per board | Records the CR52 payload that is in the slot now as version `baseline` |
 
-`<component>` is `visionpilot` or `cr52`. A command with the wrong number of arguments fails with `reason=usage`. A command name that the hook does not know fails with `X5H_OTA_FAIL usage reason=usage`.
+`<component>` is a component of the profile (see Profile above). In the demo profile, it is `cr52`, `visionpilot`, `camera`, `score`, `bridge` or `dashboard`. A command with the wrong number of arguments fails with `reason=usage`. A command name that the hook does not know fails with `X5H_OTA_FAIL usage reason=usage`.
 
 ### Sources
 
 `<source>` is one of these:
 
-- A digest reference: `<repository>@sha256:<64 lowercase hex digits>`. The repository is `ghcr.io/youtalk/x5h-visionpilot` for `visionpilot` and `ghcr.io/youtalk/x5h-cr52-si` for `cr52`. The hook refuses a tag reference, another repository, and the repository of the other component. The reason is `bad_source`.
+- A digest reference: `<repository>@sha256:<64 lowercase hex digits>`. The repository is the `REPO` key of the component. The hook refuses a tag reference, another repository, and the repository of another component. The reason is `bad_source`.
 - An absolute path of an OCI archive file. The path must name a regular file, and it must not contain a `:`. Any other value, such as a relative path, is `bad_source`.
 
-An archive must not carry the name of a hook tag: `localhost/x5h-visionpilot:latest`, `localhost/x5h-visionpilot:previous` or `localhost/x5h-visionpilot:staged`. If it does, the hook puts its own tags back, drops the image, and fails with `reason=bad_source`.
+The demo profile has these repositories:
+
+| Component | `REPO` |
+|---|---|
+| `cr52` | `ghcr.io/youtalk/x5h-cr52-si` |
+| `visionpilot` | `ghcr.io/youtalk/x5h-visionpilot` |
+| `camera` | `ghcr.io/youtalk/x5h-camera` |
+| `score` | `ghcr.io/youtalk/x5h-score` |
+| `bridge` | `ghcr.io/youtalk/x5h-demo-bridge` |
+| `dashboard` | `ghcr.io/youtalk/x5h-dashboard` |
+
+An archive must not carry the name of a hook tag. The hook tags are `<IMAGE>:latest`, `<IMAGE>:previous` and `<IMAGE>:staged` for the `IMAGE` of each `image` component, for example `localhost/x5h-visionpilot:latest`. In the demo profile, the `IMAGE` values are `localhost/x5h-visionpilot`, `localhost/x5h-image-republish`, `localhost/x5h-demo-bridge` and `localhost/x5h-dashboard`. If an archive carries such a name, the hook puts its own tags back, drops the image, and fails with `reason=bad_source`.
 
 ### Credentials
 
@@ -41,11 +124,16 @@ The hook trusts nothing in the source. A digest proves that the bytes are the pu
 
 - The label `x5h.ota.component` equals the component. If not, `bad_label`.
 - The label `org.opencontainers.image.version` is 1 to 64 characters from `A-Za-z0-9._-`. If not, `bad_version`.
-- The image architecture is `arm64`. If not, `bad_arch`.
+- The image architecture equals the `ARCH` key of the component, `arm64` in the demo profile. If not, `bad_arch`.
 - For `cr52`, the files `/cr52/slot.bin` and `/cr52/actuation_x5h.elf` exist as regular files, and their SHA-256 values equal the labels `x5h.ota.sha256` and `x5h.ota.elf_sha256`. If not, `bad_hash`.
 - For `cr52`, the payload fits in the slot extent. If not, `too_large`.
 - For `cr52`, the first 32 bytes of the payload are a Cortex-R52 vector table. If not, `no_vector_table`.
 - For `cr52`, the ELF starts with the ELF magic bytes. If not, `no_elf_magic`.
+- For a `files` component, `/<component>` is a directory. It holds only regular files and directories. No name has a space, a tab, a new line, a quote or a backslash. If not, `bad_tree`.
+- For a `files` component, the tree is at most `X5H_OTA_FILES_MAX` bytes. The default is 268435456 (256 MiB). If not, `too_large`.
+- For a `files` component, each file of `ELF_FILES` starts with the ELF magic bytes and has the machine of `ARCH`. Each file of `REQUIRED_FILES` exists. If not, `bad_tree`.
+
+If the `install` of a `files` component fails after the pull, no `<DIR>.staged` and no staged state stay.
 
 A new `install` of a component replaces the staged update of that component.
 
@@ -57,7 +145,7 @@ The hook prints markers on stdout, one per line. The agent reads only the lines 
 X5H_OTA_PASS <command>
 X5H_OTA_FAIL <command> reason=<slug>
 X5H_OTA_REBOOT_REQUIRED
-X5H_OTA_STATUS component=<cr52|visionpilot> version=<version> state=<state> [slot=match|mismatch]
+X5H_OTA_STATUS component=<component> version=<version> state=<state> [slot=match|mismatch] [files=match|mismatch]
 ```
 
 A pass exits with 0. A failure exits with 1. If the hook needs a reboot, it prints `X5H_OTA_REBOOT_REQUIRED` before the final `PASS` or `FAIL` line. The hook never reboots the board itself, with one exception: `verify` can reboot after a failed check (see the flow below).
@@ -68,12 +156,14 @@ Every command takes a lock, and it waits up to 600 s for it. If it cannot get th
 
 | Command | Reasons |
 |---|---|
-| any command | `usage`, `lock`, `state_write` |
+| any command | `usage`, `no_profile`, `lock`, `state_write` |
 | `install`, `init`, `activate`, `rollback` | `verify_pending`: a check is still pending (see below) |
 | `install` | `bad_component`, `bad_source`, `pull_failed`, `bad_label`, `bad_version`, `bad_arch` |
 | `install cr52` | also `no_conf`, `mount_failed`, `bad_hash`, `too_large`, `no_vector_table`, `no_elf_magic` |
-| `init` | `no_conf`, `no_firmware`, `slot_not_found`, `slot_ambiguous` |
+| `install` of a `files` component | also `mount_failed`, `bad_tree`, `too_large` |
+| `init` | `bad_component` (the profile has no `slot` component), `no_conf`, `no_firmware`, `slot_not_found`, `slot_ambiguous` |
 | `activate` | `nothing_staged`, `no_conf`, `no_firmware`, `too_large` (the staged payload no longer fits the extent), `slot_not_found`, `slot_ambiguous`, `write_mismatch`, `firmware_write` |
+| `activate` of a `files` component | also `files_write`: a rename failed |
 | `activate`, `verify` | `verify_failed`, `rollback_failed` |
 | `verify` | `reboot_required`: `verify` ran in the same boot as the change. It changed nothing |
 | `rollback` | `rollback_failed`, `nothing_to_roll_back` |
@@ -82,7 +172,7 @@ The reason `state_write` means that the hook could not write its state, for exam
 
 ### Status states
 
-`status` prints `cr52` first, then `visionpilot`. A component with no installed version shows `version=none state=ok`. The state is one of these:
+`status` prints one line for each component, in the order of `COMPONENTS`. In the demo profile, it prints `cr52`, `visionpilot`, `camera`, `score`, `bridge` and `dashboard`, in this order. A component with no installed version shows `version=none state=ok`. The state is one of these:
 
 | State | Meaning |
 |---|---|
@@ -102,6 +192,8 @@ A state other than `verifying` or `rolling_back` is final. The first rule that a
 
 The `slot=` field appears only on the `cr52` line, and only if a CR52 version is installed. The value `match` means that the slot bytes and the ELF on Linux equal the recorded version. The value `mismatch` means that they differ, or that the hook cannot check them.
 
+The `files=` field appears only on the line of a `files` component with a recorded version. The first `activate` records one, also `none`. The value `match` means that the tree hash of `<DIR>` equals the recorded hash. Otherwise, the value is `mismatch`.
+
 ## The pending check
 
 When `activate` or `rollback` applies a change, the hook writes a file named `pending` first. The file stays until a check gives a final result. While `pending` exists, only `status` and `verify` run. The other commands fail with `reason=verify_pending`.
@@ -110,8 +202,14 @@ For each component that `pending` names, the check needs these conditions:
 
 - `cr52`: the journal of `x5h-si-link.service` in this boot shows two `hb seq=` lines with a rising number, and `slot=match` holds. The hook does not read `fault=`.
 - `visionpilot`: the journal of this boot shows the backend ready line `[MergedBackend] Ready` after the start, and `localhost/x5h-visionpilot:latest` is the installed image.
+- `dashboard`: `x5h-dashboard.service` is active, and the container `x5h-dashboard` runs `localhost/x5h-dashboard:latest` with the health state `healthy`. The hook restarts only this unit. The launch manager keeps running, and the vehicle does not stop.
+- `camera`: `localhost/x5h-image-republish:latest` is the installed image, and the container `x5h-image-republish` runs it. The launch manager starts the container, so the hook restarts the launch manager (see Start groups above).
+- `score`: `files=match` holds, and `score-lm.service` and `score-datarouter.service` are active. The journal of this boot shows the ready line `[MergedBackend] Ready` after the start. On the restart path, the hook restarts `score-datarouter.service` first and then the launch manager.
+- `bridge`: the three units are active. The containers `x5h-demo-bridge`, `x5h-demo-restamp` and `x5h-demo-hb` run `localhost/x5h-demo-bridge:latest` in 5 looks in sequence. The hook restarts the three units with one command. The launch manager keeps running.
+- Any other `image` component: the conditions of its check keys (see Profile above).
+- A `files` component: `files=match`, and the conditions of its check keys.
 
-The hook looks up to 61 times, 2 s apart, which is about 120 s. It counts looks, not clock time. The board has no RTC, and chrony can step its clock.
+The hook looks up to 61 times, 2 s apart, which is about 120 s. It counts looks, not clock time. The board has no RTC, and chrony can step its clock. In each look, the hook checks every pending component. A component passes after `STABLE` passing looks in sequence. A failed look sets its count back to 0. All pending components must pass in the same look.
 
 The checks need no camera frames. So they also pass with the simulator off.
 
@@ -129,7 +227,7 @@ Give `activate` a timeout of at least 900 s. The worst case is the 600 s lock wa
 
 ### Activate with a reboot
 
-If `cr52` is staged, or `score-lm.service` is not active, `activate` prints `X5H_OTA_REBOOT_REQUIRED` and then `X5H_OTA_PASS activate`. The update is applied but not judged. The agent reboots the board.
+In the two cases of the reboot path (see Start groups above), `activate` prints `X5H_OTA_REBOOT_REQUIRED` and then `X5H_OTA_PASS activate`. In the demo profile, these are a staged `cr52`, or a staged `visionpilot`, `camera` or `score` with `score-lm.service` not active. The update is applied but not judged. The agent reboots the board.
 
 `x5h-ota-verify.service` runs at the next boot and judges the update. The unit runs only if `pending` exists and the kernel command line has `x5h.role=demo`. In another role, `pending` stays until the next demo boot, and all commands except `status` and `verify` fail with `verify_pending`.
 
@@ -137,8 +235,8 @@ The unit also needs UFS0, the disk that holds the CR52 slot. On some boots, Linu
 
 If the check fails, the hook restores the previous version of every pending component. Then the next step depends on the pending components:
 
-- If `cr52` is pending, or `score-lm.service` is not active, the hook prints `X5H_OTA_FAIL verify reason=verify_failed` and runs `systemctl reboot`. **The board reboots once more by itself.** The agent must expect this second reboot. Until the next boot judges the rollback, `status` shows `rolling_back`. After that boot, the state is `rolled_back` (the previous version passed) or `rollback_failed` (it failed too).
-- Otherwise, only `visionpilot` is pending and the launch manager is active. Then `verify` restarts the launch manager as in the restart path below and judges the rollback itself, with no reboot. After that check, it prints `X5H_OTA_FAIL verify reason=verify_failed` for an old image that passed (`rolled_back`). For an old image that failed too, it prints `X5H_OTA_FAIL verify reason=rollback_failed` (`rollback_failed`).
+- In the two cases of the reboot path, the hook prints `X5H_OTA_FAIL verify reason=verify_failed` and runs `systemctl reboot`. **The board reboots once more by itself.** The agent must expect this second reboot. Until the next boot judges the rollback, `status` shows `rolling_back`. After that boot, the state is `rolled_back` (the previous version passed) or `rollback_failed` (it failed too).
+- In all other cases, `verify` takes the restart path (see Start groups above) and judges the rollback itself, with no reboot. After that check, it prints `X5H_OTA_FAIL verify reason=verify_failed` for an old image that passed (`rolled_back`). For an old image that failed too, it prints `X5H_OTA_FAIL verify reason=rollback_failed` (`rollback_failed`).
 
 The agent reads the final state from `status`. After `rollback_failed`, the hook does not reboot or restart again.
 
@@ -146,7 +244,9 @@ If the board does not come back in 90 s after a reboot, a person presses SW7. Th
 
 ### Activate with a restart
 
-If only `visionpilot` is staged and `score-lm.service` is active, there is no reboot. The hook stops the launch manager, sends `USR2` to `x5h-si-link.service`, and starts the launch manager. This is the booth reset sequence. Then it judges the start, and only journal lines of this boot after the restart count.
+In all cases that are not on the reboot path, there is no reboot. The hook does the steps of the restart path (see Start groups above). To restart the launch manager, the hook stops it, sends `USR2` to `x5h-si-link.service`, and starts it. This is the booth reset sequence. Then the hook judges the start, and only journal lines of this boot after the restart count.
+
+If only components of the group `units` are pending, the hook does not restart the launch manager. Then the hook takes the restart path, also with the launch manager not active.
 
 **While the launch manager restarts, the vehicle stops.** VisionPilot sends no heartbeat, so the safety island stops the vehicle. When the new VisionPilot is ready, the vehicle drives again with no operator action.
 
@@ -167,12 +267,16 @@ If `activate` fails before or during the change, with any reason of the table ab
 
 If the put-back itself fails, the reason is `rollback_failed`, and the component shows `rollback_failed`.
 
+A campaign is atomic. If the check of one component fails, the hook rolls back every component of the campaign. So a failed check of `dashboard` also rolls back the other components. If the campaign has a component of the group `lm`, the launch manager then restarts once more, and the vehicle stops again. For this reason, give `dashboard` a campaign of its own.
+
+The first install of a component that has no image on the board yet has no previous version. If its check fails, the rollback has no image to put back. The result is then `rollback_failed` for every component of the campaign. For this reason, the first campaign of such a component holds only that component. Install `dashboard` for the first time before any other new component.
+
 ### Rollback
 
 `rollback` has three cases:
 
 - Components are staged. The hook discards them and prints `X5H_OTA_PASS rollback`. The versions that run do not change, and no reboot is needed. The hook also forgets the last `activate`. So a second `rollback` fails with `nothing_to_roll_back`.
-- Nothing is staged, and the last `activate` applied components. Those components get their previous versions, once. If `cr52` is among them, or the launch manager is not active, the hook prints `X5H_OTA_REBOOT_REQUIRED` and `X5H_OTA_PASS rollback`. The state is then `rolling_back`, and the agent reboots. If only `visionpilot` was applied and the launch manager is active, the hook restarts and judges as described above. The result is `X5H_OTA_PASS rollback` with `rolled_back`, or `X5H_OTA_FAIL rollback reason=rollback_failed`.
+- Nothing is staged, and the last `activate` applied components. Those components get their previous versions, once. In the two cases of the reboot path (see Start groups above), the hook prints `X5H_OTA_REBOOT_REQUIRED` and `X5H_OTA_PASS rollback`. The state is then `rolling_back`, and the agent reboots. In all other cases, the hook restarts and judges as described above. The result is `X5H_OTA_PASS rollback` with `rolled_back`, or `X5H_OTA_FAIL rollback reason=rollback_failed`.
 - Anything else, including a second `rollback` after a finished one, fails with `nothing_to_roll_back`. Nothing changes.
 
 A `rollback` never goes back more than one version, and never flips to the version it replaced. It undoes only the last `activate`, because each `activate` forgets the one before it. Use one `activate` per campaign.
@@ -201,15 +305,18 @@ The hook keeps two versions of each component on the disk. A CR52 payload is abo
 On the desktop, run one of these:
 
 ```
-scripts/x5h-ota-publish.sh visionpilot <version> <base-image-ref>
+scripts/x5h-ota-publish.sh <visionpilot|camera|bridge|dashboard> <version> <base-image-ref>
 scripts/x5h-ota-publish.sh cr52 <version> <actuation_x5h.elf>
+scripts/x5h-ota-publish.sh score <version> <score-x5h-aarch64.tar>
 ```
 
-The script pushes the artifact with the labels above, using the desktop's `podman login` store. It prints one line:
+The packages are `x5h-visionpilot`, `x5h-camera`, `x5h-demo-bridge`, `x5h-dashboard`, `x5h-score` and `x5h-cr52-si`. The script pushes the artifact with the labels above, using the desktop's `podman login` store. It prints one line:
 
 ```
 X5H_OTA_PUBLISHED component=<component> version=<version> ref=ghcr.io/youtalk/<package>@sha256:<digest>
 ```
+
+For `score`, the script checks the tar on the desktop. Each member must lie under `score/`. A member must be a regular file or a directory. No name has `..`, a blank, a quote or a backslash. The tar must not hold a member `score` that is a file. If not, the script prints `X5H_OTA_PUBLISH_FAIL reason=bad_tar`. The image holds the tree as `/score`.
 
 Give the `ref` value to the update agent as the `<source>`. If the environment variable `X5H_OTA_ARCHIVE` names a file, the script writes an OCI archive there and pushes nothing. After the first push of each package, make sure in the GitHub package settings that the package is private. Grant the agent's GitHub user read access only.
 
@@ -218,4 +325,11 @@ Give the `ref` value to the update agent as the `<source>`. If the environment v
 A person takes over. The hook has removed `pending`, so the next boot runs no check. It has also forgotten the last `activate`, so `rollback` fails with `nothing_to_roll_back`. The agent must stop and report. It must not run `activate` again.
 
 - For `cr52`, write the slot with the vendor flash tool or with [cr52-slot-update.md](cr52-slot-update.md). Then run `x5h-ota init <payload-file>` again with the payload that is in the slot.
-- For `visionpilot`, run `podman tag <image-id> localhost/x5h-visionpilot:latest` with the image that works. The state stays `rollback_failed` until the next successful `activate`. After a failed campaign, the replaced image has no name. `podman image prune` removes it.
+- For a `files` component, rename the tree that works to `<DIR>`. The tree that works is usually `<DIR>.previous`. After a restore, the tree that the restore replaced is in `<DIR>.staged`. To check a tree, compute its tree hash with `(cd <tree> && find . -type f | LC_ALL=C sort | xargs sha256sum) | sha256sum`. Compare it with the `tree=` key in `/var/lib/x5h-ota/<component>/previous.env` (the previous tree) and in `installed.env` (the tree that the hook recorded as installed).
+- For `score`, `<DIR>` is `/usr/local/score`. After the rename, restart `score-datarouter.service`, and then restart the launch manager with the booth reset sequence (see Activate with a restart above).
+- For `visionpilot`, run `podman tag <image-id> localhost/x5h-visionpilot:latest` with the image that works.
+- For `camera`, run `podman tag <image-id> localhost/x5h-image-republish:latest` with the image that works. Then restart the launch manager with the booth reset sequence.
+- For `bridge`, run `podman tag <image-id> localhost/x5h-demo-bridge:latest` with the image that works. Then run `systemctl restart x5h-demo-bridge.service x5h-demo-restamp.service x5h-demo-hb.service`.
+- For `dashboard`, run `podman tag <image-id> localhost/x5h-dashboard:latest` with the image that works. Then run `systemctl restart x5h-dashboard.service`.
+
+The state stays `rollback_failed` until the next successful `activate`. After a failed campaign, the replaced image has no name. `podman image prune` removes it.
