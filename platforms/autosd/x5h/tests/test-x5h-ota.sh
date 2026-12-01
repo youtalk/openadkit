@@ -1122,11 +1122,16 @@ run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back file
 # ---- the score component: the real profile file ----
 # The restart of score-datarouter.service comes before the stop of the launch manager.
 SD="ghcr.io/youtalk/x5h-score@sha256:$D64"
+# mkscore: the score image S (v1) with the files that score.conf requires.
+mkscore() {
+    s_=$T/podman/images/S/root/score
+    mkimg S arm64 x5h.ota.component=score org.opencontainers.image.version=v1
+    mkdir -p "$s_/bin" "$s_/lib" "$s_/etc/demo"
+    for f in launch_manager datarouter; do elf '\267\000' > "$s_/bin/$f"; done
+    echo so > "$s_/lib/libscore_vp.so"; echo cfg > "$s_/etc/demo/launch_manager_config.bin"
+}
 reset_case
-mkimg S arm64 x5h.ota.component=score org.opencontainers.image.version=v1
-mkdir -p "$T/podman/images/S/root/score/bin" "$T/podman/images/S/root/score/lib" "$T/podman/images/S/root/score/etc/demo"
-for f in launch_manager datarouter; do elf '\267\000' > "$T/podman/images/S/root/score/bin/$f"; done
-echo so > "$T/podman/images/S/root/score/lib/libscore_vp.so"; echo cfg > "$T/podman/images/S/root/score/etc/demo/launch_manager_config.bin"
+mkscore
 ref "$SD" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
 run install score "$SD"; has 'X5H_OTA_PASS install' score_install
 vpj journal.after.1 ready
@@ -1172,10 +1177,7 @@ reset_case; base; run init "$T/p0.bin"
 mkcr52 C "$T/fix/p1.bin" "$T/fix/elf1.elf" v1; ref "$CD" C; run install cr52 "$CD"; has 'X5H_OTA_PASS install' all_six_cr52
 vpup all_six_vp
 stage camera x5h-camera x5h-image-republish OLD K
-mkimg S arm64 x5h.ota.component=score org.opencontainers.image.version=v1
-mkdir -p "$T/podman/images/S/root/score/bin" "$T/podman/images/S/root/score/lib" "$T/podman/images/S/root/score/etc/demo"
-for f in launch_manager datarouter; do elf '\267\000' > "$T/podman/images/S/root/score/bin/$f"; done
-echo so > "$T/podman/images/S/root/score/lib/libscore_vp.so"; echo cfg > "$T/podman/images/S/root/score/etc/demo/launch_manager_config.bin"
+mkscore
 ref "$SD" S; mkdir -p "$T/score/etc"; run install score "$SD"; has 'X5H_OTA_PASS install' all_six_score
 stage_bridge
 mkimg D arm64 x5h.ota.component=dashboard org.opencontainers.image.version=v1; ref "$DD" D; run install dashboard "$DD"
@@ -1188,4 +1190,35 @@ has 'X5H_OTA_PASS verify' all_six_verify
 run status
 [ "$(printf '%s\n' "$out" | grep '^X5H_OTA_STATUS' | grep -v component=fs | sed 's/.*component=\([a-z0-9]*\).*state=\([a-z_]*\).*/\1 \2/' | tr '\n' ,)" = \
 'cr52 ok,visionpilot ok,camera ok,score ok,bridge ok,dashboard ok,' ] || fail "all_six_status $out"
+
+# mixed_rb: cr52, visionpilot, score and dashboard, each with a previous
+# version. The ready line never shows, so verify rolls all four back over a
+# second reboot, and the next boot passes the old versions.
+reset_case; base; run init "$T/p0.bin"
+mkcr52 C "$T/fix/p1.bin" "$T/fix/elf1.elf" v1; ref "$CD" C; run install cr52 "$CD"; has 'X5H_OTA_PASS install' mixed_rb_cr52
+vpup mixed_rb_vp
+mkscore
+ref "$SD" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
+run install score "$SD"; has 'X5H_OTA_PASS install' mixed_rb_score
+stage dashboard x5h-dashboard x5h-dashboard DO D
+LM_STATE=active run activate
+has X5H_OTA_REBOOT_REQUIRED mixed_rb_reboot; has 'X5H_OTA_PASS activate' mixed_rb_activate
+ctr_ x5h-dashboard 'true D healthy'; hb 41 42; vpj journal.boot; newboot; LM_STATE=active run verify
+bad verify verify_failed mixed_rb_fail
+[ "$(sys | tail -n 1)" = reboot ] || fail "mixed_rb_fail_reboot $(sys)"
+[ "$(cat "$(ST pending)")" = $'visionpilot rollback\ndashboard rollback\nscore rollback\ncr52 rollback' ] ||
+    fail "mixed_rb_pending $(cat "$(ST pending)")"
+ctr_ x5h-dashboard 'true DO healthy'; hb 7 8; vpj journal.boot ready; newboot; LM_STATE=active run verify
+has 'X5H_OTA_PASS verify' mixed_rb_pass
+nopending mixed_rb_pass
+grep -qx old "$T/score/etc/c.bin" && [ ! -e "$T/score/bin" ] || fail mixed_rb_tree
+[ "$(tagof latest)" = B ] && [ "$(cat "$T/podman/tags/localhost_x5h-dashboard_latest")" = DO ] || fail mixed_rb_latest
+run status
+[ "$(printf '%s\n' "$out" | grep '^X5H_OTA_STATUS' | grep -v component=fs)" = "\
+X5H_OTA_STATUS component=cr52 version=baseline state=rolled_back slot=match
+X5H_OTA_STATUS component=visionpilot version=none state=rolled_back
+X5H_OTA_STATUS component=camera version=none state=ok
+X5H_OTA_STATUS component=score version=none state=rolled_back files=match
+X5H_OTA_STATUS component=bridge version=none state=ok
+X5H_OTA_STATUS component=dashboard version=none state=rolled_back" ] || fail "mixed_rb_status $out"
 exit 0 # the outer run prints TEST_PASS
