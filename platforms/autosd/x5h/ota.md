@@ -9,6 +9,40 @@ The hook runs as root. It updates two things on the board in the demo role:
 
 The hook does not update the kernel, the root file system, the device tree or U-Boot. For those, the hook has no command.
 
+## Profile
+
+The profile tells the hook which components exist on the host and how to handle each one. The profile is a directory. The default directory is `/etc/x5h-ota/profile`. The environment variable `X5H_OTA_PROFILE` sets a different directory. The rootfs image installs the demo profile from `config/ota-profile/demo` to the default directory. The rest of this document describes the demo profile.
+
+The directory holds the file `host.conf` and one file `<component>.conf` for each component. Each file has `KEY=value` lines. The hook reads them with `sed` and never sources them.
+
+`host.conf` has these keys:
+
+| Key | Meaning |
+|---|---|
+| `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot` |
+| `LM_UNIT` | The launch manager unit, `score-lm.service` in the demo profile |
+| `SI_LINK_UNIT` | The unit that gets the `USR2` signal at a restart of the launch manager, `x5h-si-link.service` in the demo profile. Its journal also holds the CR52 heartbeat. An empty value means that the host has no Safety Island link. Then the restart sends no signal |
+
+Each component file has these keys:
+
+| Key | Meaning |
+|---|---|
+| `KIND` | `image`, `files` or `slot`. An `image` is a container image. A `slot` is the CR52 boot slot and its ELF file. A profile has one `slot` component at most. The hook does not use `files` yet |
+| `REPO` | The registry repository that a digest reference must name |
+| `IMAGE` | For `image`: the local name. The hook owns its tags `latest`, `previous` and `staged` |
+| `ARCH` | `arm64` or `amd64`. The image architecture must be this value |
+| `GROUP` | `reboot`, `lm` or `units`. A staged component of the group `reboot` makes `activate` ask for a reboot. If the launch manager is active, the group `lm` restarts it. The hook does not use `units` yet |
+| `READY_TAG`, `READY_LINE` | For `image`: a journal tag and a text. The check needs the text in a journal line with this tag after the start |
+
+A component that is not in `COMPONENTS` does not exist on the host. `install` refuses it with `bad_component`, and `status` prints no line for it.
+
+Every command fails with `reason=no_profile` in these cases. The hook then changes nothing.
+
+- `host.conf` is missing, or `COMPONENTS` is empty.
+- A component of `COMPONENTS` has no file.
+- `KIND`, `GROUP` or `ARCH` has a value that is not in the table above.
+- The profile has more than one `slot` component.
+
 ## Commands
 
 | Command | Who calls it | What it does |
@@ -20,13 +54,13 @@ The hook does not update the kernel, the root file system, the device tree or U-
 | `x5h-ota verify` | `x5h-ota-verify.service` | Judges the start after an update, at the next boot. The agent never calls it |
 | `x5h-ota init <payload-file>` | administrator, once per board | Records the CR52 payload that is in the slot now as version `baseline` |
 
-`<component>` is `visionpilot` or `cr52`. A command with the wrong number of arguments fails with `reason=usage`. A command name that the hook does not know fails with `X5H_OTA_FAIL usage reason=usage`.
+`<component>` is a component of the profile (see Profile above). In the demo profile, it is `visionpilot` or `cr52`. A command with the wrong number of arguments fails with `reason=usage`. A command name that the hook does not know fails with `X5H_OTA_FAIL usage reason=usage`.
 
 ### Sources
 
 `<source>` is one of these:
 
-- A digest reference: `<repository>@sha256:<64 lowercase hex digits>`. The repository is `ghcr.io/youtalk/x5h-visionpilot` for `visionpilot` and `ghcr.io/youtalk/x5h-cr52-si` for `cr52`. The hook refuses a tag reference, another repository, and the repository of the other component. The reason is `bad_source`.
+- A digest reference: `<repository>@sha256:<64 lowercase hex digits>`. The repository is the `REPO` key of the component: `ghcr.io/youtalk/x5h-visionpilot` for `visionpilot` and `ghcr.io/youtalk/x5h-cr52-si` for `cr52`. The hook refuses a tag reference, another repository, and the repository of the other component. The reason is `bad_source`.
 - An absolute path of an OCI archive file. The path must name a regular file, and it must not contain a `:`. Any other value, such as a relative path, is `bad_source`.
 
 An archive must not carry the name of a hook tag: `localhost/x5h-visionpilot:latest`, `localhost/x5h-visionpilot:previous` or `localhost/x5h-visionpilot:staged`. If it does, the hook puts its own tags back, drops the image, and fails with `reason=bad_source`.
@@ -41,7 +75,7 @@ The hook trusts nothing in the source. A digest proves that the bytes are the pu
 
 - The label `x5h.ota.component` equals the component. If not, `bad_label`.
 - The label `org.opencontainers.image.version` is 1 to 64 characters from `A-Za-z0-9._-`. If not, `bad_version`.
-- The image architecture is `arm64`. If not, `bad_arch`.
+- The image architecture equals the `ARCH` key of the component, `arm64` in the demo profile. If not, `bad_arch`.
 - For `cr52`, the files `/cr52/slot.bin` and `/cr52/actuation_x5h.elf` exist as regular files, and their SHA-256 values equal the labels `x5h.ota.sha256` and `x5h.ota.elf_sha256`. If not, `bad_hash`.
 - For `cr52`, the payload fits in the slot extent. If not, `too_large`.
 - For `cr52`, the first 32 bytes of the payload are a Cortex-R52 vector table. If not, `no_vector_table`.
@@ -57,7 +91,7 @@ The hook prints markers on stdout, one per line. The agent reads only the lines 
 X5H_OTA_PASS <command>
 X5H_OTA_FAIL <command> reason=<slug>
 X5H_OTA_REBOOT_REQUIRED
-X5H_OTA_STATUS component=<cr52|visionpilot> version=<version> state=<state> [slot=match|mismatch]
+X5H_OTA_STATUS component=<component> version=<version> state=<state> [slot=match|mismatch]
 ```
 
 A pass exits with 0. A failure exits with 1. If the hook needs a reboot, it prints `X5H_OTA_REBOOT_REQUIRED` before the final `PASS` or `FAIL` line. The hook never reboots the board itself, with one exception: `verify` can reboot after a failed check (see the flow below).
@@ -68,11 +102,11 @@ Every command takes a lock, and it waits up to 600 s for it. If it cannot get th
 
 | Command | Reasons |
 |---|---|
-| any command | `usage`, `lock`, `state_write` |
+| any command | `usage`, `no_profile`, `lock`, `state_write` |
 | `install`, `init`, `activate`, `rollback` | `verify_pending`: a check is still pending (see below) |
 | `install` | `bad_component`, `bad_source`, `pull_failed`, `bad_label`, `bad_version`, `bad_arch` |
 | `install cr52` | also `no_conf`, `mount_failed`, `bad_hash`, `too_large`, `no_vector_table`, `no_elf_magic` |
-| `init` | `no_conf`, `no_firmware`, `slot_not_found`, `slot_ambiguous` |
+| `init` | `bad_component` (the profile has no `slot` component), `no_conf`, `no_firmware`, `slot_not_found`, `slot_ambiguous` |
 | `activate` | `nothing_staged`, `no_conf`, `no_firmware`, `too_large` (the staged payload no longer fits the extent), `slot_not_found`, `slot_ambiguous`, `write_mismatch`, `firmware_write` |
 | `activate`, `verify` | `verify_failed`, `rollback_failed` |
 | `verify` | `reboot_required`: `verify` ran in the same boot as the change. It changed nothing |
@@ -82,7 +116,7 @@ The reason `state_write` means that the hook could not write its state, for exam
 
 ### Status states
 
-`status` prints `cr52` first, then `visionpilot`. A component with no installed version shows `version=none state=ok`. The state is one of these:
+`status` prints one line for each component, in the order of `COMPONENTS`. In the demo profile, it prints `cr52` first, then `visionpilot`. A component with no installed version shows `version=none state=ok`. The state is one of these:
 
 | State | Meaning |
 |---|---|

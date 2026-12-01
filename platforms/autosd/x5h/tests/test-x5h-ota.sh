@@ -88,7 +88,8 @@ esac
 EOF2
 # systemctl: is-active prints $T/lm.state, or $LM_STATE. The nth start copies
 # journal.after.<n> to journal.since and lm.after.<n> to lm.state, logs its
-# time to start.at, then sleeps $START_SLEEP.
+# time to start.at, then sleeps $START_SLEEP. alt-lm.service is the launch
+# manager of the alt profile: is-active prints $T/alt.state.
 cat > "$tmp/fakes/systemctl" <<'EOF2'
 #!/bin/sh
 echo "$*" >> "$T/systemctl.log"
@@ -96,7 +97,8 @@ case "$*" in
 "is-active score-lm.service")
     s=$(cat "$T/lm.state" 2>/dev/null || echo "${LM_STATE:-inactive}")
     echo "$s"; [ "$s" = active ] ;;
-"start score-lm.service")
+"is-active alt-lm.service") cat "$T/alt.state" 2>/dev/null ;;
+"start score-lm.service" | "start alt-lm.service")
     n=$(cat "$T/starts" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T/starts"
     cp "$T/journal.after.$n" "$T/journal.since" 2>/dev/null || : > "$T/journal.since"
     [ ! -f "$T/lm.after.$n" ] || cp "$T/lm.after.$n" "$T/lm.state"
@@ -163,7 +165,7 @@ head -c 10000 /dev/zero > "$tmp/fix/zero.bin"
 reset_case() {
     T="$tmp/case"; export T
     rm -rf "$T"; mkdir -p "$T/podman/images" "$T/podman/tags" "$T/podman/refs" "$T/fw"
-    cp -r "$tmp/fakes" "$T/bin"; cp -r "$tmp/fix" "$T/fix"
+    cp -r "$tmp/fakes" "$T/bin"; cp -r "$tmp/fix" "$T/fix"; cp -r "$here/../config/ota-profile/demo" "$T/profile"
     printf 'SLOT_SKIP=4\nSLOT_SECTORS=8\n' > "$T/slot.conf"
     head -c 49152 /dev/zero > "$T/dev0"; head -c 49152 /dev/zero > "$T/dev1"
     echo 1 > "$T/boot_id"
@@ -174,6 +176,7 @@ run() {
     out=$(PATH="$T/bin:$PATH" T="$T" X5H_OTA_STATE="$T/state" X5H_OTA_CONF="$T/slot.conf" \
         X5H_OTA_DEVICES="${DEVS:-$T/dev0 $T/dev1}" X5H_OTA_FIRMWARE="$T/fw/actuation_x5h.elf" \
         X5H_OTA_LOCK="$T/lock" X5H_OTA_TIMEOUT="${TIMEOUT:-0}" X5H_OTA_DIRECT= \
+        X5H_OTA_PROFILE="${PROFILE:-$T/profile}" \
         X5H_OTA_BOOT_ID="$T/boot_id" $OTA_SH "$hook" "$@" 2>&1); rc=$?
 }
 has() { printf '%s\n' "$out" | grep -qxF -- "$1" || fail "$2 out=$out"; }
@@ -777,4 +780,44 @@ reset_case
 run verify; has 'X5H_OTA_PASS verify' v_nothing
 [ "$rc" = 0 ] || fail v_nothing_rc
 run verify now; bad verify usage verify_argc
+
+# ---- no_profile (review focus 2) ----
+reset_case; rm "$T/profile/visionpilot.conf"
+run status; bad status no_profile profile_missing_file
+reset_case; sed -i 's/^KIND=.*/KIND=tarball/' "$T/profile/visionpilot.conf"
+vpimg; ref "$VD" A
+run install visionpilot "$VD"; bad install no_profile profile_bad_kind
+[ ! -e "$(ST visionpilot/staged.env)" ] || fail profile_bad_kind_staged
+reset_case; rm -rf "$T/profile"
+run status; bad status no_profile profile_no_dir
+
+# ---- a component that the profile does not list ----
+reset_case; printf 'COMPONENTS=visionpilot\nLM_UNIT=score-lm.service\nSI_LINK_UNIT=\n' > "$T/profile/host.conf"
+run install cr52 "$CD"; bad install bad_component not_in_profile
+run status
+hasnt 'X5H_OTA_STATUS component=cr52 version=none state=ok' status_unlisted
+
+# ---- state of the old hook (review focus 1) ----
+reset_case; mkdir -p "$T/state/visionpilot" "$T/state/cr52"
+printf 'version=v3\nimage=A\nstate=ok\n' > "$(ST visionpilot/installed.env)"
+printf 'version=v1\nstate=ok\nsha256=x\nelf_sha256=y\nbytes=1\n' > "$(ST cr52/installed.env)"
+run status
+has 'X5H_OTA_STATUS component=cr52 version=v1 state=ok slot=mismatch' old_state_cr52
+has 'X5H_OTA_STATUS component=visionpilot version=v3 state=ok' old_state_vp
+
+# ---- a profile with no demo name in it ----
+reset_case; rm "$T/profile"/*.conf
+printf 'COMPONENTS=app\nLM_UNIT=alt-lm.service\nSI_LINK_UNIT=\n' > "$T/profile/host.conf"
+printf 'KIND=image\nREPO=ghcr.io/example/alt-app\nIMAGE=localhost/alt-app\nARCH=amd64\nGROUP=lm\nREADY_TAG=alt-vp\nREADY_LINE=alt ready\n' > "$T/profile/app.conf"
+AD="ghcr.io/example/alt-app@sha256:$D64"
+mkimg A arm64 x5h.ota.component=app org.opencontainers.image.version=v1; ref "$AD" A
+run install app "$AD"; bad install bad_arch alt_arch
+mkimg A amd64 x5h.ota.component=app org.opencontainers.image.version=v1
+run install app "$AD"; has 'X5H_OTA_PASS install' alt_install
+[ "$(cat "$T/podman/tags/localhost_alt-app_staged")" = A ] || fail alt_tag
+echo active > "$T/alt.state"; echo 'alt ready' > "$T/journal.after.1"
+run activate; has 'X5H_OTA_PASS activate' alt_activate
+grep -qx 'stop alt-lm.service' "$T/systemctl.log" || fail alt_stop
+grep -q '^kill' "$T/systemctl.log" && fail alt_kill_sent
+! grep -q 'score-lm\|x5h-' "$T/systemctl.log" "$T/podman.log" "$T/journalctl.log" || fail alt_demo_name
 exit 0 # the outer run prints TEST_PASS
