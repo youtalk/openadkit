@@ -270,6 +270,8 @@ content:
       path: /etc/x5h-ota/profile/cr52.conf
     - source_path: ../config/ota-profile/demo/visionpilot.conf
       path: /etc/x5h-ota/profile/visionpilot.conf
+    - source_path: ../config/ota-profile/demo/score.conf
+      path: /etc/x5h-ota/profile/score.conf
     - source_path: ../config/ota-profile/demo/dashboard.conf
       path: /etc/x5h-ota/profile/dashboard.conf
     # Gate D5's instrument (see README.md, "CES 2027 demo role"): its default

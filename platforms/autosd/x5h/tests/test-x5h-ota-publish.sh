@@ -118,6 +118,25 @@ head -c 6000 "$T/fw.elf" > "$T/short.elf"
 out=$(run bash "$s" cr52 v1 "$T/short.elf") && fail short_accepted
 exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=short_payload' short_payload
 
+# score: a tar of the tree score/. The Containerfile copies it, and bad tars are refused.
+mk() { rm -rf "$T/tar"; mkdir -p "$T/tar/score/bin" "$T/tar/$1"; echo x > "$T/tar/score/bin/launch_manager"; }
+mk .; tar -C "$T/tar" -cf "$T/ok.tar" score
+out=$(run bash "$s" score v1 "$T/ok.tar") || fail "score_push rc out=$out"
+exact "$out" "X5H_OTA_PUBLISHED component=score version=v1 ref=ghcr.io/youtalk/x5h-score@sha256:$b64" score_push
+[ "$(cat "$T/ctx.0/Containerfile")" = $'FROM scratch\nCOPY score /score/' ] || fail score_containerfile
+[ -f "$T/ctx.0/score/bin/launch_manager" ] || fail score_tree
+grep -q -- '--label x5h.ota.component=score' "$LOG" || fail score_label
+mk other; echo x > "$T/tar/other/f"; tar -C "$T/tar" -cf "$T/out.tar" score other
+out=$(run bash "$s" score v1 "$T/out.tar") && fail score_outside_accepted
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_tar' score_outside
+mk .; ln -s launch_manager "$T/tar/score/bin/link"; tar -C "$T/tar" -cf "$T/link.tar" score
+out=$(run bash "$s" score v1 "$T/link.tar") && fail score_link_accepted
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_tar' score_link
+echo junk > "$T/junk.tar"
+out=$(run bash "$s" score v1 "$T/junk.tar") && fail score_junk_accepted
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_tar' score_junk
+pushed && fail score_bad_pushed
+
 # latest, previous and staged are hook tag names, and the archive carries the version as its name.
 for v in 'v1 x' 'v1;reboot' "$(printf 'v1\nstate=ok')" '' "$(printf 'a%.0s' $(seq 65))" latest previous staged; do
   out=$(run bash "$s" visionpilot "$v" localhost/x:y) && fail "bad_version_accepted"

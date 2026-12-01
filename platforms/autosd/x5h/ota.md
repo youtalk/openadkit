@@ -20,7 +20,7 @@ The directory holds the file `host.conf` and one file `<component>.conf` for eac
 
 | Key | Meaning |
 |---|---|
-| `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot dashboard` |
+| `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot score dashboard` |
 | `LM_UNIT` | The launch manager unit, `score-lm.service` in the demo profile |
 | `SI_LINK_UNIT` | The unit that gets the `USR2` signal at a restart of the launch manager, `x5h-si-link.service` in the demo profile. Its journal also holds the CR52 heartbeat. An empty value means that the host has no Safety Island link. Then the restart sends no signal |
 
@@ -210,7 +210,7 @@ Give `activate` a timeout of at least 900 s. The worst case is the 600 s lock wa
 
 ### Activate with a reboot
 
-In the two cases of the reboot path (see Start groups above), `activate` prints `X5H_OTA_REBOOT_REQUIRED` and then `X5H_OTA_PASS activate`. In the demo profile, these are a staged `cr52`, or a staged `visionpilot` with `score-lm.service` not active. The update is applied but not judged. The agent reboots the board.
+In the two cases of the reboot path (see Start groups above), `activate` prints `X5H_OTA_REBOOT_REQUIRED` and then `X5H_OTA_PASS activate`. In the demo profile, these are a staged `cr52`, or a staged `visionpilot` or `score` with `score-lm.service` not active. The update is applied but not judged. The agent reboots the board.
 
 `x5h-ota-verify.service` runs at the next boot and judges the update. The unit runs only if `pending` exists and the kernel command line has `x5h.role=demo`. In another role, `pending` stays until the next demo boot, and all commands except `status` and `verify` fail with `verify_pending`.
 
@@ -288,13 +288,16 @@ On the desktop, run one of these:
 ```
 scripts/x5h-ota-publish.sh <visionpilot|camera|bridge|dashboard> <version> <base-image-ref>
 scripts/x5h-ota-publish.sh cr52 <version> <actuation_x5h.elf>
+scripts/x5h-ota-publish.sh score <version> <score-x5h-aarch64.tar>
 ```
 
-The packages are `x5h-visionpilot`, `x5h-camera`, `x5h-demo-bridge`, `x5h-dashboard` and `x5h-cr52-si`. The script pushes the artifact with the labels above, using the desktop's `podman login` store. It prints one line:
+The packages are `x5h-visionpilot`, `x5h-camera`, `x5h-demo-bridge`, `x5h-dashboard`, `x5h-score` and `x5h-cr52-si`. The script pushes the artifact with the labels above, using the desktop's `podman login` store. It prints one line:
 
 ```
 X5H_OTA_PUBLISHED component=<component> version=<version> ref=ghcr.io/youtalk/<package>@sha256:<digest>
 ```
+
+For `score`, the script checks the tar on the desktop. Each member must be `score` or lie under `score/`. A member must be a regular file or a directory. If not, the script prints `X5H_OTA_PUBLISH_FAIL reason=bad_tar`. The image holds the tree as `/score`.
 
 Give the `ref` value to the update agent as the `<source>`. If the environment variable `X5H_OTA_ARCHIVE` names a file, the script writes an OCI archive there and pushes nothing. After the first push of each package, make sure in the GitHub package settings that the package is private. Grant the agent's GitHub user read access only.
 

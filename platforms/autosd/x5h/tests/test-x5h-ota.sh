@@ -208,6 +208,7 @@ reset_case() {
     printf '%s\n' KIND=files REPO=ghcr.io/youtalk/x5h-fs "DIR=$T/fsdir" ARCH=arm64 GROUP=lm ELF_FILES=bin/a \
         REQUIRED_FILES=etc/c.bin READY_TAG=x5h-vp 'READY_LINE=[MergedBackend] Ready' > "$T/profile/fs.conf"
     sed -i 's/^COMPONENTS=.*/& fs/' "$T/profile/host.conf"
+    sed -i "s|^DIR=.*|DIR=$T/score|" "$T/profile/score.conf"
     printf 'SLOT_SKIP=4\nSLOT_SECTORS=8\n' > "$T/slot.conf"
     head -c 49152 /dev/zero > "$T/dev0"; head -c 49152 /dev/zero > "$T/dev1"
     echo 1 > "$T/boot_id"
@@ -1117,4 +1118,22 @@ vpj journal.after.1 ready; newboot; LM_STATE=active run verify
 bad verify verify_failed fs_cut_restore
 grep -qx old "$T/fsdir/etc/c.bin" || fail fs_cut_restore_tree
 run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_cut_restore_status
+
+# ---- the score component: the real profile file ----
+# The restart of score-datarouter.service comes before the stop of the launch manager.
+SD="ghcr.io/youtalk/x5h-score@sha256:$D64"
+reset_case
+mkimg S arm64 x5h.ota.component=score org.opencontainers.image.version=v1
+mkdir -p "$T/podman/images/S/root/score/bin" "$T/podman/images/S/root/score/lib" "$T/podman/images/S/root/score/etc/demo"
+for f in launch_manager datarouter; do elf '\267\000' > "$T/podman/images/S/root/score/bin/$f"; done
+echo so > "$T/podman/images/S/root/score/lib/libscore_vp.so"; echo cfg > "$T/podman/images/S/root/score/etc/demo/launch_manager_config.bin"
+ref "$SD" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
+run install score "$SD"; has 'X5H_OTA_PASS install' score_install
+vpj journal.after.1 ready
+LM_STATE=active run activate
+has 'X5H_OTA_PASS activate' score_activate; hasnt X5H_OTA_REBOOT_REQUIRED score_reboot
+[ -f "$T/score/bin/launch_manager" ] || fail score_tree
+[ "$(grep -x -e 'restart score-datarouter.service' -e 'stop score-lm.service' "$T/systemctl.log")" = \
+$'restart score-datarouter.service\nstop score-lm.service' ] || fail score_pre_unit_order
+run status; has 'X5H_OTA_STATUS component=score version=v1 state=ok files=match' score_status
 exit 0 # the outer run prints TEST_PASS
