@@ -165,7 +165,27 @@ if [ -f "$T/cpfail" ] && [ "$d" = "$X5H_OTA_FIRMWARE" ]; then
     if [ "$n" -gt 1 ]; then echo $((n - 1)) > "$T/cpfail"; else rm -f "$T/cpfail"; fi
     head -c 10 "$1" > "$d"; exit 1
 fi
+# With $T/cpfail.tree present, a tree copy copies one file and fails.
+if [ -f "$T/cpfail.tree" ] && [ "$1" = -R ]; then
+    mkdir -p "$d"; /bin/cp "$(find "$2" -type f | head -n 1)" "$d/"; exit 1
+fi
 exec /bin/cp "$@"
+EOF2
+# mv: with $T/mvfail, a move of $T/fsdir.staged fails. With $T/mvcut, a move
+# of the path in it ($T/fsdir if empty) kills the hook (the parent) right
+# after it, once.
+cat > "$tmp/fakes/mv" <<'EOF2'
+#!/bin/sh
+[ ! -f "$T/mvfail" ] || [ "$1" != "$T/fsdir.staged" ] || exit 1
+/bin/mv "$@" || exit 1
+if c=$(cat "$T/mvcut" 2>/dev/null) && [ "$1" = "${c:-$T/fsdir}" ]; then /bin/rm -f "$T/mvcut"; kill -9 "$PPID"; fi
+exit 0
+EOF2
+# rm: with $T/rmcut, the removal of $T/fsdir.previous kills the hook before it starts.
+cat > "$tmp/fakes/rm" <<'EOF2'
+#!/bin/sh
+if [ -f "$T/rmcut" ] && [ "$2" = "$T/fsdir.previous" ]; then /bin/rm -f "$T/rmcut"; kill -9 "$PPID"; exit 1; fi
+exec /bin/rm "$@"
 EOF2
 chmod +x "$tmp/fakes/"*
 
@@ -184,6 +204,11 @@ reset_case() {
     T="$tmp/case"; export T
     rm -rf "$T"; mkdir -p "$T/podman/images" "$T/podman/tags" "$T/podman/refs" "$T/podman/containers" "$T/units" "$T/fw"
     cp -r "$tmp/fakes" "$T/bin"; cp -r "$tmp/fix" "$T/fix"; cp -r "$here/../config/ota-profile/demo" "$T/profile"
+    # fs: a test component of the kind files.
+    printf '%s\n' KIND=files REPO=ghcr.io/youtalk/x5h-fs "DIR=$T/fsdir" ARCH=arm64 GROUP=lm ELF_FILES=bin/a \
+        REQUIRED_FILES=etc/c.bin READY_TAG=x5h-vp 'READY_LINE=[MergedBackend] Ready' > "$T/profile/fs.conf"
+    sed -i 's/^COMPONENTS=.*/& fs/' "$T/profile/host.conf"
+    sed -i "s|^DIR=.*|DIR=$T/score|" "$T/profile/score.conf"
     printf 'SLOT_SKIP=4\nSLOT_SECTORS=8\n' > "$T/slot.conf"
     head -c 49152 /dev/zero > "$T/dev0"; head -c 49152 /dev/zero > "$T/dev1"
     echo 1 > "$T/boot_id"
@@ -948,4 +973,184 @@ has 'X5H_OTA_STATUS component=web version=none state=rolled_back' mixed_one_fail
 reset_case; webup pre_units PRE_UNITS=pre.service; ctr podman/containers 'true W healthy'
 LM_STATE=active run activate; has 'X5H_OTA_PASS activate' pre_units
 [ "$(sys | grep '^restart ')" = $'restart pre.service\nrestart web.service' ] || fail "pre_units_order $(sys)"
+
+# ---- the files kind ----
+FD="ghcr.io/youtalk/x5h-fs@sha256:$D64"
+# elf <machine> [magic]: an ELF header with the machine bytes 18 and 19.
+elf() { printf "${2:-\177ELF}"; head -c 14 /dev/zero; printf "$1"; head -c 44 /dev/zero; }
+# mkfs <id> <version>: an image with the tree /fs: bin/a (AArch64) and etc/c.bin.
+mkfs() {
+    mkimg "$1" arm64 x5h.ota.component=fs "org.opencontainers.image.version=$2"
+    mkdir -p "$T/podman/images/$1/root/fs/bin" "$T/podman/images/$1/root/fs/etc"
+    elf '\267\000' > "$T/podman/images/$1/root/fs/bin/a"
+    echo "$2" > "$T/podman/images/$1/root/fs/etc/c.bin"
+}
+FT() { echo "$T/podman/images/F/root/fs/$1"; }
+# fsbad <case> <reason>: the install of F fails and leaves nothing staged.
+fsbad() {
+    run install fs "$FD"; bad install "$2" "$1"
+    [ ! -e "$T/fsdir.staged" ] && [ ! -e "$(ST fs/staged.env)" ] || fail "$1_staged"
+}
+reset_case; mkfs F v1; ref "$FD" F
+run install fs "$FD"
+has 'X5H_OTA_PASS install' fs_install
+[ -f "$T/fsdir.staged/bin/a" ] || fail fs_install_tree
+grep -qx version=v1 "$(ST fs/staged.env)" || fail fs_install_version
+grep -qx 'tree=[0-9a-f]\{64\}' "$(ST fs/staged.env)" || fail fs_install_tree_hash
+logged 'image unmount F' fs_install_unmount; logged 'rmi F' fs_install_rmi
+run rollback; has 'X5H_OTA_PASS rollback' fs_rollback_staged
+[ ! -e "$T/fsdir.staged" ] && [ ! -e "$(ST fs/staged.env)" ] || fail fs_rollback_staged_left
+# The hook removes <DIR>.staged, so a relative DIR is no profile.
+reset_case; sed -i 's/^DIR=.*/DIR=fsdir/' "$T/profile/fs.conf"
+run status; bad status no_profile fs_relative_dir
+# A trailing / puts <DIR>.staged inside the live tree.
+sed -i "s|^DIR=.*|DIR=$T/fsdir/|" "$T/profile/fs.conf"
+run status; bad status no_profile fs_trailing_slash
+
+reset_case; mkfs F v1; ref "$FD" F; mv "$(FT bin/a)" "$T/a.elf"; ln -s "$T/a.elf" "$(FT bin/a)"
+fsbad fs_symlink bad_tree
+reset_case; mkfs F v1; ref "$FD" F; elf '\267\000' 'MZ\220\000' > "$(FT bin/a)"
+fsbad fs_not_elf bad_tree
+reset_case; mkfs F v1; ref "$FD" F; elf '\076\000' > "$(FT bin/a)"
+fsbad fs_wrong_machine bad_tree
+reset_case; mkfs F v1; ref "$FD" F; rm "$(FT etc/c.bin)"
+fsbad fs_missing bad_tree
+# A second word of REQUIRED_FILES counts too.
+reset_case; mkfs F v1; ref "$FD" F; sed -i 's/^REQUIRED_FILES=.*/& etc\/d.bin/' "$T/profile/fs.conf"
+fsbad fs_missing_second bad_tree
+reset_case; mkfs F v1; ref "$FD" F; echo x > "$(FT 'etc/a b')"
+fsbad fs_space bad_tree
+# A quote or a backslash stops xargs of the tree hash early.
+for n in "b'c" 'b"c' 'b\c'; do
+    reset_case; mkfs F v1; ref "$FD" F; echo x > "$(FT "etc/$n")"
+    fsbad "fs_quote[$n]" bad_tree
+done
+reset_case; mkfs F v1; ref "$FD" F
+X5H_OTA_FILES_MAX=10 fsbad fs_too_large too_large
+reset_case; mkfs F v1; ref "$FD" F; : > "$T/cpfail.tree"
+fsbad fs_copy_fail state_write
+
+# fsup <case>: an old tree in $T/fsdir, then stage F as v1.
+fsup() {
+    mkdir -p "$T/fsdir/etc"; echo old > "$T/fsdir/etc/c.bin"
+    mkfs F v1; ref "$FD" F
+    run install fs "$FD"; has 'X5H_OTA_PASS install' "$1_install"
+}
+reset_case; fsup fs_activate; vpj journal.after.1 ready
+LM_STATE=active run activate
+has 'X5H_OTA_PASS activate' fs_activate; hasnt X5H_OTA_REBOOT_REQUIRED fs_activate_reboot
+grep -qx v1 "$T/fsdir/etc/c.bin" || fail fs_activate_new
+grep -qx old "$T/fsdir.previous/etc/c.bin" || fail fs_activate_previous
+[ ! -e "$T/fsdir.staged" ] || fail fs_activate_staged
+grep -qx version=none "$(ST fs/previous.env)" || fail fs_activate_prev_env
+run status; has 'X5H_OTA_STATUS component=fs version=v1 state=ok files=match' fs_activate_status
+echo v2 > "$T/fsdir/etc/c.bin"; run status
+has 'X5H_OTA_STATUS component=fs version=v1 state=ok files=mismatch' fs_mismatch
+
+reset_case; fsup fs_verify_failed; vpj journal.after.1; vpj journal.after.2 ready
+LM_STATE=active run activate
+bad activate verify_failed fs_verify_failed
+grep -qx old "$T/fsdir/etc/c.bin" || fail fs_verify_failed_tree
+run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_verify_failed_status
+
+# The second rename fails: undo puts the old tree back and keeps the stage.
+reset_case; fsup fs_files_write; : > "$T/mvfail"
+LM_STATE=active run activate; bad activate files_write fs_files_write
+grep -qx old "$T/fsdir/etc/c.bin" && [ -f "$T/fsdir.staged/bin/a" ] || fail fs_files_write_tree
+nopending fs_files_write
+run status; has 'X5H_OTA_STATUS component=fs version=none state=staged' fs_files_write_status
+
+# A power cut between the two renames leaves no $T/fsdir. verify restores it.
+# The ready line is there, so only the files condition fails the check.
+reset_case; fsup fs_powercut; : > "$T/mvcut"
+run activate
+[ ! -e "$T/mvcut" ] || fail fs_powercut_unused
+hasnt 'X5H_OTA_PASS activate' fs_powercut_act
+[ ! -e "$T/fsdir" ] || fail fs_powercut_cut
+vpj journal.boot ready; vpj journal.after.1 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_powercut
+grep -qx old "$T/fsdir/etc/c.bin" || fail fs_powercut_tree
+run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_powercut_status
+
+reset_case; mkdir -p "$T/state/fs"
+printf 'version=v1\nstate=ok\ntree=x\n' > "$(ST fs/installed.env)"
+printf 'version=none\nstate=ok\ntree=y\n' > "$(ST fs/previous.env)"
+echo 'fs update' > "$(ST pending)"
+run verify; bad verify rollback_failed fs_both_gone
+run status; has 'X5H_OTA_STATUS component=fs version=v1 state=rollback_failed files=mismatch' fs_both_gone_status
+
+reset_case; fsup fs_reboot_path
+LM_STATE=inactive run activate
+has X5H_OTA_REBOOT_REQUIRED fs_reboot_path_marker; has 'X5H_OTA_PASS activate' fs_reboot_path
+vpj journal.boot ready; newboot; run verify
+has 'X5H_OTA_PASS verify' fs_reboot_path_verify
+
+# Power cuts where <DIR> already holds the previous tree: the restore must
+# keep it there and not fail.
+# (a) The first activate, cut before the renames: no <DIR>.previous.
+reset_case; fsup fs_cut_first; : > "$T/rmcut"
+run activate
+[ ! -e "$T/rmcut" ] || fail fs_cut_first_unused
+vpj journal.after.1 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_cut_first
+grep -qx old "$T/fsdir/etc/c.bin" || fail fs_cut_first_tree
+run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_cut_first_status
+
+# (c) A later activate, cut before the old <DIR>.previous goes: <DIR> holds v1,
+# <DIR>.previous the stale old tree. The check fails, and v1 stays.
+reset_case; fsup fs_cut_later; vpj journal.after.1 ready
+LM_STATE=active run activate; has 'X5H_OTA_PASS activate' fs_cut_later_v1
+mkfs G v2; FD2="ghcr.io/youtalk/x5h-fs@sha256:$(printf 'b%.0s' $(seq 64))"; ref "$FD2" G
+run install fs "$FD2"; has 'X5H_OTA_PASS install' fs_cut_later_install
+: > "$T/rmcut"; run activate
+[ ! -e "$T/rmcut" ] || fail fs_cut_later_unused
+vpj journal.after.2 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_cut_later
+grep -qx v1 "$T/fsdir/etc/c.bin" || fail fs_cut_later_tree
+run status; has 'X5H_OTA_STATUS component=fs version=v1 state=rolled_back files=match' fs_cut_later_status
+
+# (b) A cut after both renames of a restore, before installed.env moves.
+reset_case; fsup fs_cut_restore; LM_STATE=inactive run activate; has 'X5H_OTA_PASS activate' fs_cut_restore_act
+echo "$T/fsdir.previous" > "$T/mvcut"; newboot; run verify
+[ ! -e "$T/mvcut" ] || fail fs_cut_restore_unused
+grep -qx old "$T/fsdir/etc/c.bin" && [ ! -e "$T/fsdir.previous" ] || fail fs_cut_restore_state
+vpj journal.after.1 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_cut_restore
+grep -qx old "$T/fsdir/etc/c.bin" || fail fs_cut_restore_tree
+run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_cut_restore_status
+
+# ---- the score component: the real profile file ----
+# The restart of score-datarouter.service comes before the stop of the launch manager.
+SD="ghcr.io/youtalk/x5h-score@sha256:$D64"
+reset_case
+mkimg S arm64 x5h.ota.component=score org.opencontainers.image.version=v1
+mkdir -p "$T/podman/images/S/root/score/bin" "$T/podman/images/S/root/score/lib" "$T/podman/images/S/root/score/etc/demo"
+for f in launch_manager datarouter; do elf '\267\000' > "$T/podman/images/S/root/score/bin/$f"; done
+echo so > "$T/podman/images/S/root/score/lib/libscore_vp.so"; echo cfg > "$T/podman/images/S/root/score/etc/demo/launch_manager_config.bin"
+ref "$SD" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
+run install score "$SD"; has 'X5H_OTA_PASS install' score_install
+vpj journal.after.1 ready
+LM_STATE=active run activate
+has 'X5H_OTA_PASS activate' score_activate; hasnt X5H_OTA_REBOOT_REQUIRED score_reboot
+[ -f "$T/score/bin/launch_manager" ] || fail score_tree
+[ "$(grep -x -e 'restart score-datarouter.service' -e 'stop score-lm.service' "$T/systemctl.log")" = \
+$'restart score-datarouter.service\nstop score-lm.service' ] || fail score_pre_unit_order
+run status; has 'X5H_OTA_STATUS component=score version=v1 state=ok files=match' score_status
+
+# ---- a bad score tree stops the launch manager (board 1, 2026-12-01) ----
+# As for visionpilot (a_lm_down): the old tree is back at once, and the
+# rollback waits for the reboot that the agent makes.
+reset_case
+mkimg S arm64 x5h.ota.component=score org.opencontainers.image.version=v1
+mkdir -p "$T/podman/images/S/root/score/bin" "$T/podman/images/S/root/score/lib" "$T/podman/images/S/root/score/etc/demo"
+for f in launch_manager datarouter; do elf '\267\000' > "$T/podman/images/S/root/score/bin/$f"; done
+echo so > "$T/podman/images/S/root/score/lib/libscore_vp.so"; echo cfg > "$T/podman/images/S/root/score/etc/demo/launch_manager_config.bin"
+ref "$SD" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
+run install score "$SD"; has 'X5H_OTA_PASS install' score_bad_install
+echo active > "$T/lm.state"; echo failed > "$T/lm.after.1"
+run activate
+[ "$out" = $'X5H_OTA_REBOOT_REQUIRED\nX5H_OTA_FAIL activate reason=verify_failed' ] || fail "score_bad out=$out"
+[ "$(cat "$(ST pending)")" = 'score rollback' ] || fail score_bad_pending
+[ "$(starts)" = 1 ] || fail "score_bad_starts $(starts)"
+[ "$(cat "$T/score/etc/c.bin")" = old ] || fail score_bad_tree
 exit 0 # the outer run prints TEST_PASS
