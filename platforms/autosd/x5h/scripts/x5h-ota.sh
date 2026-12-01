@@ -16,6 +16,7 @@ DIRECT=${X5H_OTA_DIRECT-iflag=direct}
 TIMEOUT=${X5H_OTA_TIMEOUT:-120}
 BOOTID=${X5H_OTA_BOOT_ID:-/proc/sys/kernel/random/boot_id}
 PROFILE=${X5H_OTA_PROFILE:-/etc/x5h-ota/profile}
+FMAX=${X5H_OTA_FILES_MAX:-268435456}
 # 1 once an update failed its check in this call: the final marker is then FAIL.
 failed=0
 
@@ -33,7 +34,9 @@ profile_load() {
     for c in $COMPONENTS; do
         [ -f "$PROFILE/$c.conf" ] || return 1
         case $(pget "$c" KIND) in
-        image | files) ;;
+        image) ;;
+        # The hook removes <DIR>.staged and <DIR>.previous: DIR must be absolute.
+        files) case $(pget "$c" DIR) in /?*) ;; *) return 1 ;; esac ;;
         slot) [ -z "$SL" ] || return 1; SL=$c ;;
         *) return 1 ;;
         esac
@@ -114,6 +117,8 @@ conf_load() {
 
 label() { podman image inspect -f "{{index .Labels \"$2\"}}" "$1" 2>/dev/null; }
 sum() { sha256sum "$1" | { read -r h _; echo "$h"; }; }
+# tree_hash <dir>: the SHA-256 of the sorted sha256sum list of the files.
+tree_hash() { (cd "$1" && find . -type f | LC_ALL=C sort | xargs sha256sum) 2>/dev/null | sum -; }
 
 # stage <component> <image id>: check the image and write the staged state.
 # On failure it sets $reason and returns 1.
@@ -123,12 +128,42 @@ stage() {
     valid_version "$ver" || { reason=bad_version; return 1; }
     [ "$(podman image inspect -f '{{.Architecture}}' "$2" 2>/dev/null)" = "$(pget "$1" ARCH)" ] ||
         { reason=bad_arch; return 1; }
-    if [ "$(pget "$1" KIND)" = image ]; then
+    case $(pget "$1" KIND) in
+    image)
         podman tag "$2" "$(pget "$1" IMAGE):staged" || { reason=pull_failed; return 1; }
-        env_put "$S/$1/staged.env" "version=$ver" "image=$2" ||
-            { reason=state_write; return 1; }
-        return 0
-    fi
+        env_put "$S/$1/staged.env" "version=$ver" "image=$2" || { reason=state_write; return 1; } ;;
+    files) stage_files "$1" "$2" ;;
+    slot) stage_slot "$1" "$2" ;;
+    esac
+}
+
+# stage_files <component> <image id>: copy the tree /<component> of the image
+# to <DIR>.staged and check the copy. cmd_install removes it after a failure.
+stage_files() {
+    d=$(pget "$1" DIR)
+    mkdir -p "$S/$1" && rm -f "$S/$1/staged.env" && rm -rf "$d.staged" || { reason=state_write; return 1; }
+    mnt=$(podman image mount "$2" 2>/dev/null) || { reason=mount_failed; return 1; }
+    # The source is not trusted: only regular files and directories, and no
+    # blank in a name (xargs of tree_hash splits on blanks).
+    [ -d "$mnt/$1" ] && [ -z "$(find "$mnt/$1" ! -type f ! -type d -o -name '*[[:space:]]*' 2>/dev/null | head -n 1)" ] ||
+        { reason=bad_tree; return 1; }
+    [ "$(du -sb "$mnt/$1" 2>/dev/null | { read -r n _; echo "$n"; })" -le "$FMAX" ] 2>/dev/null ||
+        { reason=too_large; return 1; }
+    cp -R "$mnt/$1" "$d.staged" || { reason=state_write; return 1; }
+    case $(pget "$1" ARCH) in arm64) m=b700 ;; amd64) m=3e00 ;; esac
+    # 20 bytes: the ELF magic first, the machine in bytes 18 and 19.
+    for f in $(pget "$1" ELF_FILES); do
+        h=$(od -A n -t x1 -N 20 "$d.staged/$f" 2>/dev/null | tr -d ' \n')
+        case $h in 7f454c46*"$m") [ ${#h} -eq 40 ] ;; *) false ;; esac || { reason=bad_tree; return 1; }
+    done
+    for f in $(pget "$1" REQUIRED_FILES); do
+        [ -f "$d.staged/$f" ] || { reason=bad_tree; return 1; }
+    done
+    env_put "$S/$1/staged.env" "version=$ver" "tree=$(tree_hash "$d.staged")" || { reason=state_write; return 1; }
+}
+
+# stage_slot <component> <image id>: copy and check the payload and the ELF.
+stage_slot() {
     # set -- below replaces $1, so keep the state directory in sd.
     sd=$S/$1 w=$S/$1/work
     mkdir -p "$sd" || { reason=state_write; return 1; }
@@ -165,13 +200,17 @@ cmd_install() {
     case $r in 0) ;; 2) die install bad_source ;; *) die install pull_failed ;; esac
     stage "$1" "$id"; r=$?
     # Cleanup never fails the command.
-    if [ "$1" = "$SL" ]; then
+    case $(pget "$1" KIND) in
+    image) [ "$r" = 0 ] || drop_image "$id" ;;
+    files)
+        podman image unmount "$id" > /dev/null 2>&1
+        [ "$r" = 0 ] || { rm -f "$S/$1/staged.env"; rm -rf "$(pget "$1" DIR).staged"; }
+        drop_image "$id" ;;
+    slot)
         podman image unmount "$id" > /dev/null 2>&1
         rm -f "$S/$1/work.bin" "$S/$1/work.elf"
-        drop_image "$id"
-    elif [ "$r" != 0 ]; then
-        drop_image "$id"
-    fi
+        drop_image "$id" ;;
+    esac
     [ "$r" = 0 ] || die install "$reason"
     echo 'X5H_OTA_PASS install'
 }
@@ -179,9 +218,32 @@ cmd_install() {
 # discard_staged <component>: drop a staged update that was never applied.
 discard_staged() {
     [ -f "$S/$1/staged.env" ] || return 1
-    rm -f "$S/$1/staged.env" "$S/$1/staged.bin" "$S/$1/staged.elf"
-    [ "$(pget "$1" KIND)" != image ] || podman rmi "$(pget "$1" IMAGE):staged" > /dev/null 2>&1
+    rm -f "$S/$1/staged.env"
+    case $(pget "$1" KIND) in
+    image) podman rmi "$(pget "$1" IMAGE):staged" > /dev/null 2>&1 ;;
+    files) rm -rf "$(pget "$1" DIR).staged" ;;
+    slot) rm -f "$S/$1/staged.bin" "$S/$1/staged.elf" ;;
+    esac
     return 0
+}
+
+# files_back <dir>: put <dir>.previous back as <dir>. A <dir> that is there
+# moves to <dir>.staged first. With no <dir>.previous it changes nothing and
+# fails. Call it in the main shell (the power-cut test kills the parent of mv).
+files_back() {
+    [ -d "$1.previous" ] || return 1
+    if [ -d "$1" ]; then rm -rf "$1.staged" && mv "$1" "$1.staged" || return 1; fi
+    mv "$1.previous" "$1"
+}
+
+# files_check <component>: match|mismatch of the tree in DIR and the
+# installed tree hash.
+files_check() {
+    if [ "$(tree_hash "$(pget "$1" DIR)")" = "$(env_get "$S/$1/installed.env" tree)" ]; then
+        echo match
+    else
+        echo mismatch
+    fi
 }
 
 # rollback: discard staged components. With none staged, restore the
@@ -318,7 +380,7 @@ hb_rising() {
 check() {
     case $(pget "$2" KIND) in
     slot) hb_rising && [ "$(slot_check)" = match ]; return ;;
-    image) ;;
+    image | files) ;;
     *) return 1 ;;
     esac
     ci=$(env_get "$S/$2/installed.env" image) cr=$(pget "$2" READY_LINE) hl=$(pget "$2" HEALTH)
@@ -327,7 +389,10 @@ check() {
         if [ -n "$1" ]; then cw="-b --since @$1"; else cw=-b; fi
         journalctl $cw -t "$(pget "$2" READY_TAG)" -o cat 2>/dev/null | grep -qF "$cr" || return 1
     fi
-    [ "$(tagid "$(pget "$2" IMAGE):latest")" = "$ci" ] || return 1
+    case $(pget "$2" KIND) in
+    image) [ "$(tagid "$(pget "$2" IMAGE):latest")" = "$ci" ] || return 1 ;;
+    files) [ "$(files_check "$2")" = match ] || return 1 ;;
+    esac
     for cu in $(pget "$2" UNITS); do
         [ "$(systemctl is-active "$cu" 2>/dev/null)" = active ] || return 1
     done
@@ -373,7 +438,7 @@ give_up() {
 }
 
 # restore <component>: put the previous version back and make previous.env
-# the installed one. Call it in the main shell (slot_write).
+# the installed one. Call it in the main shell (slot_write, files_back).
 # ponytail: the replaced image stays untagged on the disk; its
 # container still runs here, so an rmi would fail. Prune it by hand if needed.
 restore() {
@@ -390,6 +455,7 @@ restore() {
         slot_write "$rd" "$S/$1/previous.bin" || return 1
         cmp -s "$S/$1/previous.elf" "$FW" || cp "$S/$1/previous.elf" "$FW" || return 1 ;;
     image) retag "$(pget "$1" IMAGE):latest" "$(env_get "$rp" image)" || return 1 ;;
+    files) files_back "$(pget "$1" DIR)" || return 1 ;;
     *) return 1 ;;
     esac
     cp "$rp" "$S/$1/installed.env.tmp" && mv "$S/$1/installed.env.tmp" "$S/$1/installed.env" && sync ||
@@ -467,6 +533,7 @@ undo() {
             retag "$i:previous" "${o#*=}" || bad="$bad $c"
         done
     fi
+    for c in $fmv; do files_back "$(pget "$c" DIR)" || bad="$bad $c"; done
     for c in $bad; do set_state "$c" rollback_failed; r=rollback_failed; done
     rm -f "$S/pending" "$S/pending.boot"; sync
     die activate "$r"
@@ -502,37 +569,49 @@ cmd_activate() {
         [ "$(pget "$c" KIND)" = image ] || continue
         i=$(pget "$c" IMAGE); olds="$olds $c=$(tagid "$i:latest")=$(tagid "$i:previous")"
     done
-    tb=0 wrote=0 fwc=0
+    tb=0 wrote=0 fwc=0 fmv=
     rm -f "$S/last"
     cat "$BOOTID" > "$S/pending.boot" || undo state_write
     for c in $list; do
-        if [ "$(pget "$c" KIND)" = image ]; then
-            v=$(env_get "$S/$c/installed.env" version); o=$(oldof "$c")
-            env_put "$S/$c/previous.env" "version=${v:-none}" state=ok "image=${o%=*}"
-        else
+        v=$(env_get "$S/$c/installed.env" version)
+        case $(pget "$c" KIND) in
+        image)
+            o=$(oldof "$c")
+            env_put "$S/$c/previous.env" "version=${v:-none}" state=ok "image=${o%=*}" ;;
+        files)
+            env_put "$S/$c/previous.env" "version=${v:-none}" state=ok "tree=$(tree_hash "$(pget "$c" DIR)")" ;;
+        slot)
             p=$S/$c/previous
             dd if="$dev" of="$p.bin" bs=4096 skip="$SLOT_SKIP" count="$SLOT_SECTORS" $DIRECT 2>/dev/null &&
                 [ "$(($(wc -c < "$p.bin")))" -eq $((SLOT_SECTORS * 4096)) ] &&
                 cp "$FW" "$p.elf" &&
                 env_put "$p.env" "version=$(env_get "$e" version)" state=ok "sha256=$(env_get "$e" sha256)" \
-                    "elf_sha256=$(sum "$p.elf")" "bytes=$(env_get "$e" bytes)"
-        fi && echo "$c update" >> "$S/pending" || undo state_write
+                    "elf_sha256=$(sum "$p.elf")" "bytes=$(env_get "$e" bytes)" ;;
+        esac && echo "$c update" >> "$S/pending" || undo state_write
     done
     sync
     for c in $list; do
-        if [ "$(pget "$c" KIND)" = image ]; then
+        case $(pget "$c" KIND) in
+        image)
             tb=1; o=$(oldof "$c"); i=$(pget "$c" IMAGE)
             { [ -z "${o%=*}" ] || podman tag "${o%=*}" "$i:previous"; } &&
-                podman tag "$(env_get "$S/$c/staged.env" image)" "$i:latest" || undo state_write
-        else
+                podman tag "$(env_get "$S/$c/staged.env" image)" "$i:latest" || undo state_write ;;
+        files)
+            # Two atomic renames on one file system. undo, or restore after a
+            # power cut between them, puts <DIR>.previous back.
+            d=$(pget "$c" DIR)
+            rm -rf "$d.previous" && mv "$d" "$d.previous" || undo files_write
+            fmv="$fmv $c"
+            mv "$d.staged" "$d" && sync || undo files_write ;;
+        slot)
             full=$S/$c/full.bin
             { dd if=/dev/zero bs=4096 count="$SLOT_SECTORS" 2>/dev/null | tr '\000' '\377' > "$full" &&
                 dd if="$S/$c/staged.bin" of="$full" conv=notrunc 2>/dev/null; } || undo state_write
             wrote=1
             slot_write "$dev" "$full" || undo write_mismatch
             fwc=1
-            cp "$S/$c/staged.elf" "$FW" && sync || undo firmware_write
-        fi
+            cp "$S/$c/staged.elf" "$FW" && sync || undo firmware_write ;;
+        esac
     done
     # Write every record first, then move them in: a full disk fails before any move.
     # ponytail: a failed rename after an earlier one leaves that installed.env new.
@@ -561,7 +640,13 @@ cmd_status() {
         *) [ "$st" = rollback_failed ] || [ ! -f "$S/$c/staged.env" ] || st=staged ;;
         esac
         extra=
-        [ "$c" != "$SL" ] || [ ! -f "$e" ] || extra=" slot=$(slot_check)"
+        if [ -f "$e" ]; then
+            case $(pget "$c" KIND) in
+            image) ;;
+            files) extra=" files=$(files_check "$c")" ;;
+            slot) extra=" slot=$(slot_check)" ;;
+            esac
+        fi
         echo "X5H_OTA_STATUS component=$c version=${v:-none} state=${st:-ok}$extra"
     done
 }
