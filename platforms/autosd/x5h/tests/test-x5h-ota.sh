@@ -1237,4 +1237,18 @@ X5H_OTA_STATUS component=score version=none state=rolled_back files=match
 X5H_OTA_STATUS component=bridge version=none state=ok
 X5H_OTA_STATUS component=dashboard version=none state=rolled_back
 X5H_OTA_STATUS component=clips version=none state=ok" ] || fail "mixed_rb_status $out"
+
+# ---- a bad score tree stops the launch manager (board 1, 2026-12-01) ----
+# As for visionpilot (a_lm_down): the old tree is back at once, and the
+# rollback waits for the reboot that the agent makes.
+reset_case
+mkscore
+ref "$SD" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
+run install score "$SD"; has 'X5H_OTA_PASS install' score_bad_install
+echo active > "$T/lm.state"; echo failed > "$T/lm.after.1"
+run activate
+[ "$out" = $'X5H_OTA_REBOOT_REQUIRED\nX5H_OTA_FAIL activate reason=verify_failed' ] || fail "score_bad out=$out"
+[ "$(cat "$(ST pending)")" = 'score rollback' ] || fail score_bad_pending
+[ "$(starts)" = 1 ] || fail "score_bad_starts $(starts)"
+[ "$(cat "$T/score/etc/c.bin")" = old ] || fail score_bad_tree
 exit 0 # the outer run prints TEST_PASS
