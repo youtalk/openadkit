@@ -1136,4 +1136,21 @@ has 'X5H_OTA_PASS activate' score_activate; hasnt X5H_OTA_REBOOT_REQUIRED score_
 [ "$(grep -x -e 'restart score-datarouter.service' -e 'stop score-lm.service' "$T/systemctl.log")" = \
 $'restart score-datarouter.service\nstop score-lm.service' ] || fail score_pre_unit_order
 run status; has 'X5H_OTA_STATUS component=score version=v1 state=ok files=match' score_status
+
+# ---- a bad score tree stops the launch manager (board 1, 2026-12-01) ----
+# As for visionpilot (a_lm_down): the old tree is back at once, and the
+# rollback waits for the reboot that the agent makes.
+reset_case
+mkimg S arm64 x5h.ota.component=score org.opencontainers.image.version=v1
+mkdir -p "$T/podman/images/S/root/score/bin" "$T/podman/images/S/root/score/lib" "$T/podman/images/S/root/score/etc/demo"
+for f in launch_manager datarouter; do elf '\267\000' > "$T/podman/images/S/root/score/bin/$f"; done
+echo so > "$T/podman/images/S/root/score/lib/libscore_vp.so"; echo cfg > "$T/podman/images/S/root/score/etc/demo/launch_manager_config.bin"
+ref "$SD" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
+run install score "$SD"; has 'X5H_OTA_PASS install' score_bad_install
+echo active > "$T/lm.state"; echo failed > "$T/lm.after.1"
+run activate
+[ "$out" = $'X5H_OTA_REBOOT_REQUIRED\nX5H_OTA_FAIL activate reason=verify_failed' ] || fail "score_bad out=$out"
+[ "$(cat "$(ST pending)")" = 'score rollback' ] || fail score_bad_pending
+[ "$(starts)" = 1 ] || fail "score_bad_starts $(starts)"
+[ "$(cat "$T/score/etc/c.bin")" = old ] || fail score_bad_tree
 exit 0 # the outer run prints TEST_PASS
