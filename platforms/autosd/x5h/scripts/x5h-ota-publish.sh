@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the OTA artifacts on the desktop and push them (or save them as OCI
 # archive files). Usage:
-#   x5h-ota-publish.sh visionpilot <version> <base-image-ref>
+#   x5h-ota-publish.sh <visionpilot|camera|bridge|dashboard> <version> <base-image-ref>
 #   x5h-ota-publish.sh cr52 <version> <actuation_x5h.elf>
 # Env: X5H_OTA_REGISTRY (default ghcr.io/youtalk), X5H_OTA_ARCHIVE (file: save, no push).
 # The push uses the desktop's existing `podman login` store. No credential is read here.
@@ -17,6 +17,9 @@ die() { echo "X5H_OTA_PUBLISH_FAIL reason=$1"; exit 1; }
 component=$1; version=$2; input=$3
 case $component in
   visionpilot) pkg=x5h-visionpilot ;;
+  camera) pkg=x5h-camera ;;
+  bridge) pkg=x5h-demo-bridge ;;
+  dashboard) pkg=x5h-dashboard ;;
   cr52) pkg=x5h-cr52-si ;;
   *) die usage ;;
 esac
@@ -30,7 +33,7 @@ case $version in latest | previous | staged) die bad_version ;; esac
 ctx=$(mktemp -d); trap 'rm -rf "$ctx"' EXIT
 labels=(--label "org.opencontainers.image.version=$version" --label "x5h.ota.component=$component")
 
-if [ "$component" = visionpilot ]; then
+if [ "$component" != cr52 ]; then
   arch=$(podman image inspect -f '{{.Architecture}}' "$input") || die inspect_failed
   [ "$arch" = arm64 ] || die bad_arch
   echo "FROM $input" > "$ctx/Containerfile"

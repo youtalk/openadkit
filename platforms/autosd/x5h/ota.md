@@ -260,11 +260,11 @@ The hook keeps two versions of each component on the disk. A CR52 payload is abo
 On the desktop, run one of these:
 
 ```
-scripts/x5h-ota-publish.sh visionpilot <version> <base-image-ref>
+scripts/x5h-ota-publish.sh <visionpilot|camera|bridge|dashboard> <version> <base-image-ref>
 scripts/x5h-ota-publish.sh cr52 <version> <actuation_x5h.elf>
 ```
 
-The script pushes the artifact with the labels above, using the desktop's `podman login` store. It prints one line:
+The packages are `x5h-visionpilot`, `x5h-camera`, `x5h-demo-bridge`, `x5h-dashboard` and `x5h-cr52-si`. The script pushes the artifact with the labels above, using the desktop's `podman login` store. It prints one line:
 
 ```
 X5H_OTA_PUBLISHED component=<component> version=<version> ref=ghcr.io/youtalk/<package>@sha256:<digest>
