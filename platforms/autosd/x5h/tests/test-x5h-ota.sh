@@ -83,12 +83,18 @@ image)
     unmount) : ;;
     *) exit 1 ;;
     esac ;;
+container)
+    [ "$2" = inspect ] || exit 1
+    cat "$P/containers/$5" 2>/dev/null || exit 125 ;;
 *) exit 1 ;;
 esac
 EOF2
 # systemctl: is-active prints $T/lm.state, or $LM_STATE. The nth start copies
 # journal.after.<n> to journal.since and lm.after.<n> to lm.state, logs its
-# time to start.at, then sleeps $START_SLEEP.
+# time to start.at, then sleeps $START_SLEEP. alt-lm.service is the launch
+# manager of the alt profile: is-active prints $T/alt.state. Any other unit
+# prints $T/units/<unit>, or active. The nth restart copies
+# containers.after.<n>/ over podman/containers/ and units.after.<n>/ over units/.
 cat > "$tmp/fakes/systemctl" <<'EOF2'
 #!/bin/sh
 echo "$*" >> "$T/systemctl.log"
@@ -96,12 +102,26 @@ case "$*" in
 "is-active score-lm.service")
     s=$(cat "$T/lm.state" 2>/dev/null || echo "${LM_STATE:-inactive}")
     echo "$s"; [ "$s" = active ] ;;
-"start score-lm.service")
+"is-active alt-lm.service") cat "$T/alt.state" 2>/dev/null ;;
+"is-active "*) cat "$T/units/$2" 2>/dev/null || echo active ;;
+"start score-lm.service" | "start alt-lm.service")
     n=$(cat "$T/starts" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T/starts"
     cp "$T/journal.after.$n" "$T/journal.since" 2>/dev/null || : > "$T/journal.since"
     [ ! -f "$T/lm.after.$n" ] || cp "$T/lm.after.$n" "$T/lm.state"
-    date +%s >> "$T/start.at"; sleep "${START_SLEEP:-0}" ;;
+    date +%s >> "$T/start.at"; /bin/sleep "${START_SLEEP:-0}" ;;
+"restart "*)
+    n=$(cat "$T/restarts" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T/restarts"
+    [ ! -d "$T/containers.after.$n" ] || cp "$T/containers.after.$n"/* "$T/podman/containers/"
+    [ ! -d "$T/units.after.$n" ] || cp "$T/units.after.$n"/* "$T/units/" ;;
 esac
+exit 0
+EOF2
+# sleep: returns at once. The nth call copies containers.sleep.<n>/ over
+# podman/containers/, so a look of the judge can see a new container line.
+cat > "$tmp/fakes/sleep" <<'EOF2'
+#!/bin/sh
+n=$(cat "$T/sleeps" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T/sleeps"
+[ ! -d "$T/containers.sleep.$n" ] || cp "$T/containers.sleep.$n"/* "$T/podman/containers/"
 exit 0
 EOF2
 # journalctl: logs its arguments. A --since call prints journal.since, or
@@ -162,8 +182,8 @@ head -c 10000 /dev/zero > "$tmp/fix/zero.bin"
 
 reset_case() {
     T="$tmp/case"; export T
-    rm -rf "$T"; mkdir -p "$T/podman/images" "$T/podman/tags" "$T/podman/refs" "$T/fw"
-    cp -r "$tmp/fakes" "$T/bin"; cp -r "$tmp/fix" "$T/fix"
+    rm -rf "$T"; mkdir -p "$T/podman/images" "$T/podman/tags" "$T/podman/refs" "$T/podman/containers" "$T/units" "$T/fw"
+    cp -r "$tmp/fakes" "$T/bin"; cp -r "$tmp/fix" "$T/fix"; cp -r "$here/../config/ota-profile/demo" "$T/profile"
     printf 'SLOT_SKIP=4\nSLOT_SECTORS=8\n' > "$T/slot.conf"
     head -c 49152 /dev/zero > "$T/dev0"; head -c 49152 /dev/zero > "$T/dev1"
     echo 1 > "$T/boot_id"
@@ -174,6 +194,7 @@ run() {
     out=$(PATH="$T/bin:$PATH" T="$T" X5H_OTA_STATE="$T/state" X5H_OTA_CONF="$T/slot.conf" \
         X5H_OTA_DEVICES="${DEVS:-$T/dev0 $T/dev1}" X5H_OTA_FIRMWARE="$T/fw/actuation_x5h.elf" \
         X5H_OTA_LOCK="$T/lock" X5H_OTA_TIMEOUT="${TIMEOUT:-0}" X5H_OTA_DIRECT= \
+        X5H_OTA_PROFILE="${PROFILE:-$T/profile}" \
         X5H_OTA_BOOT_ID="$T/boot_id" $OTA_SH "$hook" "$@" 2>&1); rc=$?
 }
 has() { printf '%s\n' "$out" | grep -qxF -- "$1" || fail "$2 out=$out"; }
@@ -777,4 +798,143 @@ reset_case
 run verify; has 'X5H_OTA_PASS verify' v_nothing
 [ "$rc" = 0 ] || fail v_nothing_rc
 run verify now; bad verify usage verify_argc
+
+# ---- no_profile (review focus 2) ----
+reset_case; rm "$T/profile/visionpilot.conf"
+run status; bad status no_profile profile_missing_file
+reset_case; sed -i 's/^KIND=.*/KIND=tarball/' "$T/profile/visionpilot.conf"
+vpimg; ref "$VD" A
+run install visionpilot "$VD"; bad install no_profile profile_bad_kind
+[ ! -e "$(ST visionpilot/staged.env)" ] || fail profile_bad_kind_staged
+reset_case; rm -rf "$T/profile"
+run status; bad status no_profile profile_no_dir
+
+# ---- a component that the profile does not list ----
+reset_case; printf 'COMPONENTS=visionpilot\nLM_UNIT=score-lm.service\nSI_LINK_UNIT=\n' > "$T/profile/host.conf"
+run install cr52 "$CD"; bad install bad_component not_in_profile
+run status
+hasnt 'X5H_OTA_STATUS component=cr52 version=none state=ok' status_unlisted
+
+# ---- state of the old hook (review focus 1) ----
+reset_case; mkdir -p "$T/state/visionpilot" "$T/state/cr52"
+printf 'version=v3\nimage=A\nstate=ok\n' > "$(ST visionpilot/installed.env)"
+printf 'version=v1\nstate=ok\nsha256=x\nelf_sha256=y\nbytes=1\n' > "$(ST cr52/installed.env)"
+run status
+has 'X5H_OTA_STATUS component=cr52 version=v1 state=ok slot=mismatch' old_state_cr52
+has 'X5H_OTA_STATUS component=visionpilot version=v3 state=ok' old_state_vp
+
+# ---- a profile with no demo name in it ----
+reset_case; rm "$T/profile"/*.conf
+printf 'COMPONENTS=app\nLM_UNIT=alt-lm.service\nSI_LINK_UNIT=\n' > "$T/profile/host.conf"
+printf 'KIND=image\nREPO=ghcr.io/example/alt-app\nIMAGE=localhost/alt-app\nARCH=amd64\nGROUP=lm\nREADY_TAG=alt-vp\nREADY_LINE=alt ready\n' > "$T/profile/app.conf"
+AD="ghcr.io/example/alt-app@sha256:$D64"
+mkimg A arm64 x5h.ota.component=app org.opencontainers.image.version=v1; ref "$AD" A
+run install app "$AD"; bad install bad_arch alt_arch
+mkimg A amd64 x5h.ota.component=app org.opencontainers.image.version=v1
+run install app "$AD"; has 'X5H_OTA_PASS install' alt_install
+[ "$(cat "$T/podman/tags/localhost_alt-app_staged")" = A ] || fail alt_tag
+echo active > "$T/alt.state"; echo 'alt ready' > "$T/journal.after.1"
+run activate; has 'X5H_OTA_PASS activate' alt_activate
+grep -qx 'stop alt-lm.service' "$T/systemctl.log" || fail alt_stop
+grep -q '^kill' "$T/systemctl.log" && fail alt_kill_sent
+! grep -q 'score-lm\|x5h-' "$T/systemctl.log" "$T/podman.log" "$T/journalctl.log" || fail alt_demo_name
+
+# ---- the group units and the check keys ----
+WD="ghcr.io/youtalk/x5h-web@sha256:$D64"
+# webup <case> [key=value]...: add web to the profile with the extra keys.
+# :latest holds OLD, then stage W as v1.
+webup() {
+    wc_=$1; shift
+    printf '%s\n' KIND=image REPO=ghcr.io/youtalk/x5h-web IMAGE=localhost/x5h-web ARCH=arm64 \
+        GROUP=units UNITS=web.service CONTAINERS=web HEALTH=1 "$@" > "$T/profile/web.conf"
+    sed -i 's/^COMPONENTS=.*/& web/' "$T/profile/host.conf"
+    mkimg OLD arm64 x5h.ota.component=web org.opencontainers.image.version=v0
+    echo OLD > "$T/podman/tags/localhost_x5h-web_latest"
+    mkimg W arm64 x5h.ota.component=web org.opencontainers.image.version=v1; ref "$WD" W
+    run install web "$WD"; has 'X5H_OTA_PASS install' "${wc_}_install"
+}
+# ctr <dir> <line>: the line of the web container in $T/<dir>.
+ctr() { mkdir -p "$T/$1"; echo "$2" > "$T/$1/web"; }
+webtag() { cat "$T/podman/tags/localhost_x5h-web_latest" 2>/dev/null; }
+restarts() { sys | grep -cx "restart $1"; }
+# units_ok <case>: the web campaign passed on the restart path.
+units_ok() {
+    has 'X5H_OTA_PASS activate' "$1"; hasnt X5H_OTA_REBOOT_REQUIRED "$1_reboot"
+    [ "$rc" = 0 ] || fail "$1_rc"
+    [ "$(restarts web.service)" = 1 ] || fail "$1_restart $(sys)"
+    ! sys | grep -qx 'stop score-lm.service' || fail "$1_lm $(sys)"
+    nopending "$1"
+    run status; has 'X5H_OTA_STATUS component=web version=v1 state=ok' "$1_status"
+}
+reset_case; webup units_pass; ctr containers.after.1 'true W healthy'; ctr containers.after.2 'true OLD healthy'
+LM_STATE=active run activate; units_ok units_pass
+# rollback_units: the rollback of a units campaign restarts and judges too.
+run rollback
+has 'X5H_OTA_PASS rollback' rollback_units; hasnt X5H_OTA_REBOOT_REQUIRED rollback_units_reboot
+[ "$(webtag)" = OLD ] || fail rollback_units_latest
+run status; has 'X5H_OTA_STATUS component=web version=none state=rolled_back' rollback_units_status
+
+# Only a units component is pending, so an inactive launch manager needs no reboot.
+reset_case; webup units_lm_inactive; ctr containers.after.1 'true W healthy'
+LM_STATE=inactive run activate; units_ok units_lm_inactive
+
+# webfail <case> <result>: the web campaign failed its check, and the rollback
+# ended with <result>.
+webfail() {
+    bad activate "$2" "$1"; hasnt X5H_OTA_REBOOT_REQUIRED "$1_reboot"
+    [ "$(webtag)" = OLD ] || fail "$1_latest"
+    [ "$(restarts web.service)" = 2 ] || fail "$1_restarts $(sys)"
+    nopending "$1"
+    run status; has "X5H_OTA_STATUS component=web version=none state=$3" "$1_status"
+}
+reset_case; webup units_wrong_image; ctr podman/containers 'true OLD healthy'
+LM_STATE=active run activate; webfail units_wrong_image verify_failed rolled_back
+
+reset_case; webup units_no_health; ctr containers.after.1 'true W'; ctr containers.after.2 'true OLD healthy'
+LM_STATE=active run activate; webfail units_no_health verify_failed rolled_back
+reset_case; webup units_no_health_rb; ctr containers.after.1 'true W'; ctr containers.after.2 'true OLD'
+LM_STATE=active run activate; webfail units_no_health_rb rollback_failed rollback_failed
+
+reset_case; webup units_inactive; ctr containers.after.1 'true W healthy'; ctr containers.after.2 'true OLD healthy'
+mkdir -p "$T/units.after.1" "$T/units.after.2"; echo failed > "$T/units.after.1/web.service"
+echo active > "$T/units.after.2/web.service"
+LM_STATE=active run activate; webfail units_inactive verify_failed rolled_back
+
+# STABLE=3: three passing looks in sequence. The line is good from look 2 on.
+reset_case; webup stable STABLE=3; ctr containers.after.1 'true W starting'; ctr containers.sleep.1 'true W healthy'
+TIMEOUT=10 LM_STATE=active run activate; units_ok stable
+[ "$(grep -c '^container inspect' "$T/podman.log")" -ge 4 ] || fail "stable_looks $(cat "$T/podman.log")"
+# good, bad, good, good: the bad look resets the count to 0, so it ends at 2 of 3.
+reset_case; webup stable_broken STABLE=3
+ctr containers.after.1 'true W healthy'; ctr containers.sleep.1 'true W unhealthy'; ctr containers.sleep.2 'true W healthy'; ctr containers.sleep.3 'true W healthy'
+ctr containers.after.2 'true OLD healthy'
+TIMEOUT=6 LM_STATE=active run activate; webfail stable_broken verify_failed rolled_back
+
+# mixed <case> <web line>: visionpilot and web staged, the launch manager
+# active, ready lines after both starts, the old web image after restart 2.
+mixed() {
+    reset_case; vpup "$1"; webup "$1"
+    vpj journal.boot; vpj journal.after.1 ready; vpj journal.after.2 ready
+    ctr containers.after.1 "$2"; ctr containers.after.2 'true OLD healthy'
+    LM_STATE=active run activate
+}
+mixed mixed_groups 'true W healthy'
+has 'X5H_OTA_PASS activate' mixed_groups; hasnt X5H_OTA_REBOOT_REQUIRED mixed_groups_reboot
+[ "$(sys | grep -cx 'stop score-lm.service')" = 1 ] || fail "mixed_groups_stop $(sys)"
+[ "$(restarts web.service)" = 1 ] || fail "mixed_groups_restart $(sys)"
+run status
+has 'X5H_OTA_STATUS component=visionpilot version=v1 state=ok' mixed_groups_vp
+has 'X5H_OTA_STATUS component=web version=v1 state=ok' mixed_groups_web
+
+mixed mixed_one_fails 'true OLD healthy'
+bad activate verify_failed mixed_one_fails
+[ "$(tagof latest)" = B ] && [ "$(webtag)" = OLD ] || fail mixed_one_fails_latest
+run status
+has 'X5H_OTA_STATUS component=visionpilot version=none state=rolled_back' mixed_one_fails_vp
+has 'X5H_OTA_STATUS component=web version=none state=rolled_back' mixed_one_fails_web
+
+# PRE_UNITS restart first, in a call of their own.
+reset_case; webup pre_units PRE_UNITS=pre.service; ctr podman/containers 'true W healthy'
+LM_STATE=active run activate; has 'X5H_OTA_PASS activate' pre_units
+[ "$(sys | grep '^restart ')" = $'restart pre.service\nrestart web.service' ] || fail "pre_units_order $(sys)"
 exit 0 # the outer run prints TEST_PASS
