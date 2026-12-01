@@ -1251,4 +1251,88 @@ run activate
 [ "$(cat "$(ST pending)")" = 'score rollback' ] || fail score_bad_pending
 [ "$(starts)" = 1 ] || fail "score_bad_starts $(starts)"
 [ "$(cat "$T/score/etc/c.bin")" = old ] || fail score_bad_tree
+# ---- the twin application profile (plan 3) ----
+reset_case; echo LM_AT_BOOT=maybe >> "$T/profile/host.conf"
+run status; bad status no_profile lm_at_boot_bad
+
+READY='[MergedBackend] Ready — 3 inputs, 4 outputs'
+TV="ghcr.io/youtalk/x5h-twin-visionpilot@sha256:$D64"
+TS="ghcr.io/youtalk/x5h-twin-score@sha256:$D64"
+# twinapp: a copy of the real twin-app profile, with DIR of score in $T.
+twinapp() {
+    cp -r "$here/../config/ota-profile/twin-app" "$T/twin-app"
+    sed -i "s|^DIR=.*|DIR=$T/score|" "$T/twin-app/score.conf"
+    PROFILE=$T/twin-app
+}
+# twinvp <case>: :latest holds OLD, then stage the amd64 image A as v1.
+twinvp() {
+    mkimg OLD amd64 x5h.ota.component=visionpilot org.opencontainers.image.version=v0
+    echo OLD > "$T/podman/tags/localhost_x5h-visionpilot_latest"
+    mkimg A amd64 x5h.ota.component=visionpilot org.opencontainers.image.version=v1; ref "$TV" A
+    run install visionpilot "$TV"; has 'X5H_OTA_PASS install' "$1_install"
+}
+# mktwinscore <machine>: the score image S (amd64, v1) with the files of the twin score.conf.
+mktwinscore() {
+    s_=$T/podman/images/S/root/score
+    mkimg S amd64 x5h.ota.component=score org.opencontainers.image.version=v1
+    mkdir -p "$s_/bin" "$s_/lib" "$s_/etc/twin"
+    for f in launch_manager datarouter; do elf "$1" > "$s_/bin/$f"; done
+    echo so > "$s_/lib/libscore_vp.so"; echo cfg > "$s_/etc/twin/launch_manager_config.bin"
+}
+
+reset_case; twinapp; run status
+[ "$out" = 'X5H_OTA_STATUS component=visionpilot version=none state=ok
+X5H_OTA_STATUS component=camera version=none state=ok
+X5H_OTA_STATUS component=score version=none state=ok' ] || fail "twin_status out=$out"
+
+# A board artifact on EC2: the board digest and an arm64 image are refused.
+reset_case; twinapp; mkimg A arm64 x5h.ota.component=visionpilot org.opencontainers.image.version=v1; ref "$TV" A
+run install visionpilot "$TV"; bad install bad_arch twin_board_arch
+run install visionpilot "$VD"; bad install bad_source twin_board_repo
+
+reset_case; twinapp; twinvp twin_vp; echo active > "$T/lm.state"; echo "$READY" > "$T/journal.after.1"
+run activate; has 'X5H_OTA_PASS activate' twin_vp; hasnt X5H_OTA_REBOOT_REQUIRED twin_vp_reboot
+[ "$(grep -x -e 'stop score-lm.service' -e 'start score-lm.service' "$T/systemctl.log")" = \
+$'stop score-lm.service\nstart score-lm.service' ] || fail twin_vp_lm
+! grep -q '^kill' "$T/systemctl.log" || fail twin_vp_kill
+grep -q -- '-t twin-vp' "$T/journalctl.log" || fail twin_vp_tag
+# A rollback with the launch manager down starts it, with no reboot.
+echo inactive > "$T/lm.state"; echo active > "$T/lm.after.2"; echo "$READY" > "$T/journal.after.2"
+run rollback; has 'X5H_OTA_PASS rollback' twin_rollback; hasnt X5H_OTA_REBOOT_REQUIRED twin_rollback_reboot
+[ "$(cat "$T/podman/tags/localhost_x5h-visionpilot_latest")" = OLD ] || fail twin_rollback_latest
+
+# twin_lm_down (review focus 1)
+reset_case; twinapp; twinvp twin_lm_down; echo inactive > "$T/lm.state"
+run activate; bad activate lm_down twin_lm_down
+[ "$(cat "$T/podman/tags/localhost_x5h-visionpilot_latest")" = OLD ] || fail twin_lm_down_latest
+[ -f "$(ST visionpilot/staged.env)" ] && [ ! -e "$(ST pending)" ] || fail twin_lm_down_state
+! grep -q -e '^stop' -e '^start' "$T/systemctl.log" || fail twin_lm_down_lm
+run status; has 'X5H_OTA_STATUS component=visionpilot version=none state=staged' twin_lm_down_status
+echo active > "$T/lm.state"; echo "$READY" > "$T/journal.after.1"
+run activate; has 'X5H_OTA_PASS activate' twin_lm_down_then_up
+
+# twin_score_bad (review focus 2): the new launch manager fails, the old one starts in the same call.
+reset_case; twinapp; mktwinscore '\267\000'; ref "$TS" S
+run install score "$TS"; bad install bad_tree twin_score_arm64
+reset_case; twinapp; mktwinscore '\076\000'; ref "$TS" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
+run install score "$TS"; has 'X5H_OTA_PASS install' twin_score_install
+echo active > "$T/lm.state"; echo failed > "$T/lm.after.1"; echo active > "$T/lm.after.2"; echo "$READY" > "$T/journal.after.2"
+run activate
+[ "$out" = 'X5H_OTA_FAIL activate reason=verify_failed' ] || fail "twin_score_bad out=$out"
+[ "$(starts)" = 2 ] || fail "twin_score_bad_starts $(starts)"
+[ "$(cat "$T/score/etc/c.bin")" = old ] || fail twin_score_bad_tree
+[ ! -e "$(ST pending)" ] || fail twin_score_bad_pending
+run status; has 'X5H_OTA_STATUS component=score version=none state=rolled_back files=match' twin_score_bad_status
+
+# twin_verify (review focus 3): pending from the reboot path of the demo profile, then a new boot on EC2.
+unset PROFILE; reset_case
+mkimg OLD arm64 x5h.ota.component=visionpilot org.opencontainers.image.version=v0
+echo OLD > "$T/podman/tags/localhost_x5h-visionpilot_latest"; vpimg; ref "$VD" A
+run install visionpilot "$VD"; run activate; has X5H_OTA_REBOOT_REQUIRED twin_verify_setup
+newboot; twinapp; echo active > "$T/lm.after.1"; echo "$READY" > "$T/journal.after.1"
+run verify; bad verify verify_failed twin_verify
+! grep -q '^reboot' "$T/systemctl.log" || fail twin_verify_reboot
+grep -qx 'start score-lm.service' "$T/systemctl.log" || fail twin_verify_start
+run status; has 'X5H_OTA_STATUS component=visionpilot version=none state=rolled_back' twin_verify_status
+unset PROFILE
 exit 0 # the outer run prints TEST_PASS

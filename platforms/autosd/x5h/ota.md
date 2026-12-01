@@ -26,6 +26,7 @@ The directory holds the file `host.conf` and one file `<component>.conf` for eac
 |---|---|
 | `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot camera score bridge dashboard clips` |
 | `LM_UNIT` | The launch manager unit, `score-lm.service` in the demo profile |
+| `LM_AT_BOOT` | `yes` or `no`. An empty value means `yes`. With `no`, a reboot does not start `LM_UNIT`, so the hook never takes the reboot path for a component of the group `lm`. Any other value makes the hook fail with `no_profile` |
 | `SI_LINK_UNIT` | The unit that gets the `USR2` signal at a restart of the launch manager, `x5h-si-link.service` in the demo profile. Its journal also holds the CR52 heartbeat. An empty value means that the host has no Safety Island link. Then the restart sends no signal |
 
 Each component file has these keys:
@@ -62,7 +63,7 @@ A restore renames `<DIR>` to `<DIR>.staged` and then `<DIR>.previous` to `<DIR>`
 The hook starts the pending components on one of two paths. It takes the reboot path in two cases:
 
 - A component of the group `reboot` is pending.
-- A component of the group `lm` is pending, and `LM_UNIT` is not active.
+- A component of the group `lm` is pending, `LM_UNIT` is not active, and `LM_AT_BOOT` is not `no`.
 
 In all other cases, the hook takes the restart path. It does these steps in this order:
 
@@ -164,7 +165,7 @@ Every command takes a lock, and it waits up to 600 s for it. If it cannot get th
 | `install cr52` | also `no_conf`, `mount_failed`, `bad_hash`, `too_large`, `no_vector_table`, `no_elf_magic` |
 | `install` of a `files` component | also `mount_failed`, `bad_tree`, `too_large` |
 | `init` | `bad_component` (the profile has no `slot` component), `no_conf`, `no_firmware`, `slot_not_found`, `slot_ambiguous` |
-| `activate` | `nothing_staged`, `no_conf`, `no_firmware`, `too_large` (the staged payload no longer fits the extent), `slot_not_found`, `slot_ambiguous`, `write_mismatch`, `firmware_write` |
+| `activate` | `nothing_staged`, `lm_down` (`LM_AT_BOOT` is `no`, a component of the group `lm` is staged, and `LM_UNIT` is not active), `no_conf`, `no_firmware`, `too_large` (the staged payload no longer fits the extent), `slot_not_found`, `slot_ambiguous`, `write_mismatch`, `firmware_write` |
 | `activate` of a `files` component | also `files_write`: a rename failed |
 | `activate`, `verify` | `verify_failed`, `rollback_failed` |
 | `verify` | `reboot_required`: `verify` ran in the same boot as the change. It changed nothing |

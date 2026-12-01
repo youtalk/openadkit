@@ -31,6 +31,7 @@ pget() { env_get "$PROFILE/$1.conf" "$2"; }
 profile_load() {
     COMPONENTS=$(hget COMPONENTS) SL=
     [ -n "$COMPONENTS" ] || return 1
+    case $(hget LM_AT_BOOT) in '' | yes | no) ;; *) return 1 ;; esac
     for c in $COMPONENTS; do
         [ -f "$PROFILE/$c.conf" ] || return 1
         case $(pget "$c" KIND) in
@@ -321,13 +322,13 @@ cmd_init() {
 }
 
 # start_kind <components>: reboot with a component of the group reboot in
-# the list, or with one of the group lm and the launch manager not active.
-# Otherwise restart.
+# the list, or with one of the group lm and the launch manager not active
+# (unless LM_AT_BOOT=no: a reboot does not start it then). Otherwise restart.
 start_kind() {
     for k; do
         case $(pget "$k" GROUP) in
         reboot) echo reboot; return ;;
-        lm) [ "$(systemctl is-active "$(hget LM_UNIT)" 2>/dev/null)" = active ] || { echo reboot; return; } ;;
+        lm) [ "$(hget LM_AT_BOOT)" = no ] || [ "$(systemctl is-active "$(hget LM_UNIT)" 2>/dev/null)" = active ] || { echo reboot; return; } ;;
         esac
     done
     echo restart
@@ -561,6 +562,11 @@ cmd_activate() {
         done
     done
     [ -n "$list" ] || die activate nothing_staged
+    if [ "$(hget LM_AT_BOOT)" = no ]; then
+        for c in $list; do
+            [ "$(pget "$c" GROUP)" != lm ] || [ "$(systemctl is-active "$(hget LM_UNIT)" 2>/dev/null)" = active ] || die activate lm_down
+        done
+    fi
     e=$S/$SL/installed.env
     if [ -n "$SL" ] && [ -f "$S/$SL/staged.env" ]; then
         conf_load || die activate no_conf
