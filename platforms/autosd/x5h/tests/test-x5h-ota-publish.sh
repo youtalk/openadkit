@@ -69,6 +69,16 @@ exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=source_label' vp_source
 pushed && fail vp_source_pushed
 out=$(SRC_LABEL='<no value>' run bash "$s" visionpilot v1 localhost/x5h-visionpilot:cacr) || fail "no_value_refused out=$out"
 
+for c in camera:x5h-camera bridge:x5h-demo-bridge dashboard:x5h-dashboard; do
+  out=$(run bash "$s" "${c%%:*}" v1 localhost/x:y) || fail "${c%%:*}_failed out=$out"
+  exact "$out" "X5H_OTA_PUBLISHED component=${c%%:*} version=v1 ref=ghcr.io/youtalk/${c##*:}@sha256:$b64" "${c%%:*}_published"
+  grep -q -- "--label x5h.ota.component=${c%%:*}" "$LOG" || fail "${c%%:*}_label"
+  out=$(ARCH=amd64 run bash "$s" "${c%%:*}" v1 localhost/x:y) && fail "${c%%:*}_arch_accepted"
+  exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_arch' "${c%%:*}_arch"
+done
+out=$(run bash "$s" web v1 localhost/x:y) && fail web_accepted
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=usage' web_usage
+
 out=$(run bash "$s" cr52 v1 "$T/fw.elf") || fail "cr52_push rc out=$out"
 exact "$out" "X5H_OTA_PUBLISHED component=cr52 version=v1 ref=ghcr.io/youtalk/x5h-cr52-si@sha256:$b64" cr52_push
 cmp -s "$T/ctx.0/slot.bin" "$T/want.bin" || fail slot_bytes
