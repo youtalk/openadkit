@@ -83,12 +83,18 @@ image)
     unmount) : ;;
     *) exit 1 ;;
     esac ;;
+container)
+    [ "$2" = inspect ] || exit 1
+    cat "$P/containers/$5" 2>/dev/null || exit 125 ;;
 *) exit 1 ;;
 esac
 EOF2
 # systemctl: is-active prints $T/lm.state, or $LM_STATE. The nth start copies
 # journal.after.<n> to journal.since and lm.after.<n> to lm.state, logs its
-# time to start.at, then sleeps $START_SLEEP.
+# time to start.at, then sleeps $START_SLEEP. alt-lm.service is the launch
+# manager of the alt profile: is-active prints $T/alt.state. Any other unit
+# prints $T/units/<unit>, or active. The nth restart copies
+# containers.after.<n>/ over podman/containers/ and units.after.<n>/ over units/.
 cat > "$tmp/fakes/systemctl" <<'EOF2'
 #!/bin/sh
 echo "$*" >> "$T/systemctl.log"
@@ -96,12 +102,26 @@ case "$*" in
 "is-active score-lm.service")
     s=$(cat "$T/lm.state" 2>/dev/null || echo "${LM_STATE:-inactive}")
     echo "$s"; [ "$s" = active ] ;;
-"start score-lm.service")
+"is-active alt-lm.service") cat "$T/alt.state" 2>/dev/null ;;
+"is-active "*) cat "$T/units/$2" 2>/dev/null || echo active ;;
+"start score-lm.service" | "start alt-lm.service")
     n=$(cat "$T/starts" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T/starts"
     cp "$T/journal.after.$n" "$T/journal.since" 2>/dev/null || : > "$T/journal.since"
     [ ! -f "$T/lm.after.$n" ] || cp "$T/lm.after.$n" "$T/lm.state"
-    date +%s >> "$T/start.at"; sleep "${START_SLEEP:-0}" ;;
+    date +%s >> "$T/start.at"; /bin/sleep "${START_SLEEP:-0}" ;;
+"restart "*)
+    n=$(cat "$T/restarts" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T/restarts"
+    [ ! -d "$T/containers.after.$n" ] || cp "$T/containers.after.$n"/* "$T/podman/containers/"
+    [ ! -d "$T/units.after.$n" ] || cp "$T/units.after.$n"/* "$T/units/" ;;
 esac
+exit 0
+EOF2
+# sleep: returns at once. The nth call copies containers.sleep.<n>/ over
+# podman/containers/, so a look of the judge can see a new container line.
+cat > "$tmp/fakes/sleep" <<'EOF2'
+#!/bin/sh
+n=$(cat "$T/sleeps" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$T/sleeps"
+[ ! -d "$T/containers.sleep.$n" ] || cp "$T/containers.sleep.$n"/* "$T/podman/containers/"
 exit 0
 EOF2
 # journalctl: logs its arguments. A --since call prints journal.since, or
@@ -145,7 +165,27 @@ if [ -f "$T/cpfail" ] && [ "$d" = "$X5H_OTA_FIRMWARE" ]; then
     if [ "$n" -gt 1 ]; then echo $((n - 1)) > "$T/cpfail"; else rm -f "$T/cpfail"; fi
     head -c 10 "$1" > "$d"; exit 1
 fi
+# With $T/cpfail.tree present, a tree copy copies one file and fails.
+if [ -f "$T/cpfail.tree" ] && [ "$1" = -R ]; then
+    mkdir -p "$d"; /bin/cp "$(find "$2" -type f | head -n 1)" "$d/"; exit 1
+fi
 exec /bin/cp "$@"
+EOF2
+# mv: with $T/mvfail, a move of $T/fsdir.staged fails. With $T/mvcut, a move
+# of the path in it ($T/fsdir if empty) kills the hook (the parent) right
+# after it, once.
+cat > "$tmp/fakes/mv" <<'EOF2'
+#!/bin/sh
+[ ! -f "$T/mvfail" ] || [ "$1" != "$T/fsdir.staged" ] || exit 1
+/bin/mv "$@" || exit 1
+if c=$(cat "$T/mvcut" 2>/dev/null) && [ "$1" = "${c:-$T/fsdir}" ]; then /bin/rm -f "$T/mvcut"; kill -9 "$PPID"; fi
+exit 0
+EOF2
+# rm: with $T/rmcut, the removal of $T/fsdir.previous kills the hook before it starts.
+cat > "$tmp/fakes/rm" <<'EOF2'
+#!/bin/sh
+if [ -f "$T/rmcut" ] && [ "$2" = "$T/fsdir.previous" ]; then /bin/rm -f "$T/rmcut"; kill -9 "$PPID"; exit 1; fi
+exec /bin/rm "$@"
 EOF2
 chmod +x "$tmp/fakes/"*
 
@@ -162,8 +202,13 @@ head -c 10000 /dev/zero > "$tmp/fix/zero.bin"
 
 reset_case() {
     T="$tmp/case"; export T
-    rm -rf "$T"; mkdir -p "$T/podman/images" "$T/podman/tags" "$T/podman/refs" "$T/fw"
-    cp -r "$tmp/fakes" "$T/bin"; cp -r "$tmp/fix" "$T/fix"
+    rm -rf "$T"; mkdir -p "$T/podman/images" "$T/podman/tags" "$T/podman/refs" "$T/podman/containers" "$T/units" "$T/fw"
+    cp -r "$tmp/fakes" "$T/bin"; cp -r "$tmp/fix" "$T/fix"; cp -r "$here/../config/ota-profile/demo" "$T/profile"
+    # fs: a test component of the kind files.
+    printf '%s\n' KIND=files REPO=ghcr.io/youtalk/x5h-fs "DIR=$T/fsdir" ARCH=arm64 GROUP=lm ELF_FILES=bin/a \
+        REQUIRED_FILES=etc/c.bin READY_TAG=x5h-vp 'READY_LINE=[MergedBackend] Ready' > "$T/profile/fs.conf"
+    sed -i 's/^COMPONENTS=.*/& fs/' "$T/profile/host.conf"
+    sed -i "s|^DIR=.*|DIR=$T/score|" "$T/profile/score.conf"
     printf 'SLOT_SKIP=4\nSLOT_SECTORS=8\n' > "$T/slot.conf"
     head -c 49152 /dev/zero > "$T/dev0"; head -c 49152 /dev/zero > "$T/dev1"
     echo 1 > "$T/boot_id"
@@ -174,6 +219,7 @@ run() {
     out=$(PATH="$T/bin:$PATH" T="$T" X5H_OTA_STATE="$T/state" X5H_OTA_CONF="$T/slot.conf" \
         X5H_OTA_DEVICES="${DEVS:-$T/dev0 $T/dev1}" X5H_OTA_FIRMWARE="$T/fw/actuation_x5h.elf" \
         X5H_OTA_LOCK="$T/lock" X5H_OTA_TIMEOUT="${TIMEOUT:-0}" X5H_OTA_DIRECT= \
+        X5H_OTA_PROFILE="${PROFILE:-$T/profile}" \
         X5H_OTA_BOOT_ID="$T/boot_id" $OTA_SH "$hook" "$@" 2>&1); rc=$?
 }
 has() { printf '%s\n' "$out" | grep -qxF -- "$1" || fail "$2 out=$out"; }
@@ -347,7 +393,7 @@ has 'X5H_OTA_STATUS component=visionpilot version=none state=rolling_back' pendi
 reset_case
 run; bad usage usage usage_none
 run bogus; bad usage usage usage_bogus
-run install camera "$VD"; bad install bad_component bad_component
+run install gps "$VD"; bad install bad_component bad_component
 run install visionpilot; bad install usage usage_argc
 run init; bad init usage init_argc
 run activate now; bad activate usage activate_argc
@@ -777,4 +823,402 @@ reset_case
 run verify; has 'X5H_OTA_PASS verify' v_nothing
 [ "$rc" = 0 ] || fail v_nothing_rc
 run verify now; bad verify usage verify_argc
+
+# ---- no_profile (review focus 2) ----
+reset_case; rm "$T/profile/visionpilot.conf"
+run status; bad status no_profile profile_missing_file
+reset_case; sed -i 's/^KIND=.*/KIND=tarball/' "$T/profile/visionpilot.conf"
+vpimg; ref "$VD" A
+run install visionpilot "$VD"; bad install no_profile profile_bad_kind
+[ ! -e "$(ST visionpilot/staged.env)" ] || fail profile_bad_kind_staged
+reset_case; rm -rf "$T/profile"
+run status; bad status no_profile profile_no_dir
+
+# ---- a component that the profile does not list ----
+reset_case; printf 'COMPONENTS=visionpilot\nLM_UNIT=score-lm.service\nSI_LINK_UNIT=\n' > "$T/profile/host.conf"
+run install cr52 "$CD"; bad install bad_component not_in_profile
+run status
+hasnt 'X5H_OTA_STATUS component=cr52 version=none state=ok' status_unlisted
+
+# ---- state of the old hook (review focus 1) ----
+reset_case; mkdir -p "$T/state/visionpilot" "$T/state/cr52"
+printf 'version=v3\nimage=A\nstate=ok\n' > "$(ST visionpilot/installed.env)"
+printf 'version=v1\nstate=ok\nsha256=x\nelf_sha256=y\nbytes=1\n' > "$(ST cr52/installed.env)"
+run status
+has 'X5H_OTA_STATUS component=cr52 version=v1 state=ok slot=mismatch' old_state_cr52
+has 'X5H_OTA_STATUS component=visionpilot version=v3 state=ok' old_state_vp
+
+# ---- a profile with no demo name in it ----
+reset_case; rm "$T/profile"/*.conf
+printf 'COMPONENTS=app\nLM_UNIT=alt-lm.service\nSI_LINK_UNIT=\n' > "$T/profile/host.conf"
+printf 'KIND=image\nREPO=ghcr.io/example/alt-app\nIMAGE=localhost/alt-app\nARCH=amd64\nGROUP=lm\nREADY_TAG=alt-vp\nREADY_LINE=alt ready\n' > "$T/profile/app.conf"
+AD="ghcr.io/example/alt-app@sha256:$D64"
+mkimg A arm64 x5h.ota.component=app org.opencontainers.image.version=v1; ref "$AD" A
+run install app "$AD"; bad install bad_arch alt_arch
+mkimg A amd64 x5h.ota.component=app org.opencontainers.image.version=v1
+run install app "$AD"; has 'X5H_OTA_PASS install' alt_install
+[ "$(cat "$T/podman/tags/localhost_alt-app_staged")" = A ] || fail alt_tag
+echo active > "$T/alt.state"; echo 'alt ready' > "$T/journal.after.1"
+run activate; has 'X5H_OTA_PASS activate' alt_activate
+grep -qx 'stop alt-lm.service' "$T/systemctl.log" || fail alt_stop
+grep -q '^kill' "$T/systemctl.log" && fail alt_kill_sent
+! grep -q 'score-lm\|x5h-' "$T/systemctl.log" "$T/podman.log" "$T/journalctl.log" || fail alt_demo_name
+
+# ---- the group units and the check keys ----
+WD="ghcr.io/youtalk/x5h-web@sha256:$D64"
+# webup <case> [key=value]...: add web to the profile with the extra keys.
+# :latest holds OLD, then stage W as v1.
+webup() {
+    wc_=$1; shift
+    printf '%s\n' KIND=image REPO=ghcr.io/youtalk/x5h-web IMAGE=localhost/x5h-web ARCH=arm64 \
+        GROUP=units UNITS=web.service CONTAINERS=web HEALTH=1 "$@" > "$T/profile/web.conf"
+    sed -i 's/^COMPONENTS=.*/& web/' "$T/profile/host.conf"
+    mkimg OLD arm64 x5h.ota.component=web org.opencontainers.image.version=v0
+    echo OLD > "$T/podman/tags/localhost_x5h-web_latest"
+    mkimg W arm64 x5h.ota.component=web org.opencontainers.image.version=v1; ref "$WD" W
+    run install web "$WD"; has 'X5H_OTA_PASS install' "${wc_}_install"
+}
+# ctr <dir> <line>: the line of the web container in $T/<dir>.
+ctr() { mkdir -p "$T/$1"; echo "$2" > "$T/$1/web"; }
+webtag() { cat "$T/podman/tags/localhost_x5h-web_latest" 2>/dev/null; }
+restarts() { sys | grep -cx "restart $1"; }
+# units_ok <case>: the web campaign passed on the restart path.
+units_ok() {
+    has 'X5H_OTA_PASS activate' "$1"; hasnt X5H_OTA_REBOOT_REQUIRED "$1_reboot"
+    [ "$rc" = 0 ] || fail "$1_rc"
+    [ "$(restarts web.service)" = 1 ] || fail "$1_restart $(sys)"
+    ! sys | grep -qx 'stop score-lm.service' || fail "$1_lm $(sys)"
+    nopending "$1"
+    run status; has 'X5H_OTA_STATUS component=web version=v1 state=ok' "$1_status"
+}
+reset_case; webup units_pass; ctr containers.after.1 'true W healthy'; ctr containers.after.2 'true OLD healthy'
+LM_STATE=active run activate; units_ok units_pass
+# rollback_units: the rollback of a units campaign restarts and judges too.
+run rollback
+has 'X5H_OTA_PASS rollback' rollback_units; hasnt X5H_OTA_REBOOT_REQUIRED rollback_units_reboot
+[ "$(webtag)" = OLD ] || fail rollback_units_latest
+run status; has 'X5H_OTA_STATUS component=web version=none state=rolled_back' rollback_units_status
+
+# dashboard_profile: the real dashboard.conf of the demo profile drives a units campaign.
+DD="ghcr.io/youtalk/x5h-dashboard@sha256:$D64"
+reset_case
+mkimg OLD arm64 x5h.ota.component=dashboard org.opencontainers.image.version=v0
+echo OLD > "$T/podman/tags/localhost_x5h-dashboard_latest"
+mkimg D arm64 x5h.ota.component=dashboard org.opencontainers.image.version=v1; ref "$DD" D
+run install dashboard "$DD"; has 'X5H_OTA_PASS install' dashboard_install
+mkdir -p "$T/containers.after.1"; echo 'true D healthy' > "$T/containers.after.1/x5h-dashboard"
+LM_STATE=active run activate; has 'X5H_OTA_PASS activate' dashboard_profile
+[ "$(restarts x5h-dashboard.service)" = 1 ] || fail "dashboard_restart $(sys)"
+
+# Only a units component is pending, so an inactive launch manager needs no reboot.
+reset_case; webup units_lm_inactive; ctr containers.after.1 'true W healthy'
+LM_STATE=inactive run activate; units_ok units_lm_inactive
+
+# webfail <case> <result>: the web campaign failed its check, and the rollback
+# ended with <result>.
+webfail() {
+    bad activate "$2" "$1"; hasnt X5H_OTA_REBOOT_REQUIRED "$1_reboot"
+    [ "$(webtag)" = OLD ] || fail "$1_latest"
+    [ "$(restarts web.service)" = 2 ] || fail "$1_restarts $(sys)"
+    nopending "$1"
+    run status; has "X5H_OTA_STATUS component=web version=none state=$3" "$1_status"
+}
+reset_case; webup units_wrong_image; ctr podman/containers 'true OLD healthy'
+LM_STATE=active run activate; webfail units_wrong_image verify_failed rolled_back
+
+reset_case; webup units_no_health; ctr containers.after.1 'true W'; ctr containers.after.2 'true OLD healthy'
+LM_STATE=active run activate; webfail units_no_health verify_failed rolled_back
+reset_case; webup units_no_health_rb; ctr containers.after.1 'true W'; ctr containers.after.2 'true OLD'
+LM_STATE=active run activate; webfail units_no_health_rb rollback_failed rollback_failed
+
+reset_case; webup units_inactive; ctr containers.after.1 'true W healthy'; ctr containers.after.2 'true OLD healthy'
+mkdir -p "$T/units.after.1" "$T/units.after.2"; echo failed > "$T/units.after.1/web.service"
+echo active > "$T/units.after.2/web.service"
+LM_STATE=active run activate; webfail units_inactive verify_failed rolled_back
+
+# STABLE=3: three passing looks in sequence. The line is good from look 2 on.
+reset_case; webup stable STABLE=3; ctr containers.after.1 'true W starting'; ctr containers.sleep.1 'true W healthy'
+TIMEOUT=10 LM_STATE=active run activate; units_ok stable
+[ "$(grep -c '^container inspect' "$T/podman.log")" -ge 4 ] || fail "stable_looks $(cat "$T/podman.log")"
+# good, bad, good, good: the bad look resets the count to 0, so it ends at 2 of 3.
+reset_case; webup stable_broken STABLE=3
+ctr containers.after.1 'true W healthy'; ctr containers.sleep.1 'true W unhealthy'; ctr containers.sleep.2 'true W healthy'; ctr containers.sleep.3 'true W healthy'
+ctr containers.after.2 'true OLD healthy'
+TIMEOUT=6 LM_STATE=active run activate; webfail stable_broken verify_failed rolled_back
+
+# mixed <case> <web line>: visionpilot and web staged, the launch manager
+# active, ready lines after both starts, the old web image after restart 2.
+mixed() {
+    reset_case; vpup "$1"; webup "$1"
+    vpj journal.boot; vpj journal.after.1 ready; vpj journal.after.2 ready
+    ctr containers.after.1 "$2"; ctr containers.after.2 'true OLD healthy'
+    LM_STATE=active run activate
+}
+mixed mixed_groups 'true W healthy'
+has 'X5H_OTA_PASS activate' mixed_groups; hasnt X5H_OTA_REBOOT_REQUIRED mixed_groups_reboot
+[ "$(sys | grep -cx 'stop score-lm.service')" = 1 ] || fail "mixed_groups_stop $(sys)"
+[ "$(restarts web.service)" = 1 ] || fail "mixed_groups_restart $(sys)"
+run status
+has 'X5H_OTA_STATUS component=visionpilot version=v1 state=ok' mixed_groups_vp
+has 'X5H_OTA_STATUS component=web version=v1 state=ok' mixed_groups_web
+
+mixed mixed_one_fails 'true OLD healthy'
+bad activate verify_failed mixed_one_fails
+[ "$(tagof latest)" = B ] && [ "$(webtag)" = OLD ] || fail mixed_one_fails_latest
+run status
+has 'X5H_OTA_STATUS component=visionpilot version=none state=rolled_back' mixed_one_fails_vp
+has 'X5H_OTA_STATUS component=web version=none state=rolled_back' mixed_one_fails_web
+
+# PRE_UNITS restart first, in a call of their own.
+reset_case; webup pre_units PRE_UNITS=pre.service; ctr podman/containers 'true W healthy'
+LM_STATE=active run activate; has 'X5H_OTA_PASS activate' pre_units
+[ "$(sys | grep '^restart ')" = $'restart pre.service\nrestart web.service' ] || fail "pre_units_order $(sys)"
+
+# ---- the files kind ----
+FD="ghcr.io/youtalk/x5h-fs@sha256:$D64"
+# elf <machine> [magic]: an ELF header with the machine bytes 18 and 19.
+elf() { printf "${2:-\177ELF}"; head -c 14 /dev/zero; printf "$1"; head -c 44 /dev/zero; }
+# mkfs <id> <version>: an image with the tree /fs: bin/a (AArch64) and etc/c.bin.
+mkfs() {
+    mkimg "$1" arm64 x5h.ota.component=fs "org.opencontainers.image.version=$2"
+    mkdir -p "$T/podman/images/$1/root/fs/bin" "$T/podman/images/$1/root/fs/etc"
+    elf '\267\000' > "$T/podman/images/$1/root/fs/bin/a"
+    echo "$2" > "$T/podman/images/$1/root/fs/etc/c.bin"
+}
+FT() { echo "$T/podman/images/F/root/fs/$1"; }
+# fsbad <case> <reason>: the install of F fails and leaves nothing staged.
+fsbad() {
+    run install fs "$FD"; bad install "$2" "$1"
+    [ ! -e "$T/fsdir.staged" ] && [ ! -e "$(ST fs/staged.env)" ] || fail "$1_staged"
+}
+reset_case; mkfs F v1; ref "$FD" F
+run install fs "$FD"
+has 'X5H_OTA_PASS install' fs_install
+[ -f "$T/fsdir.staged/bin/a" ] || fail fs_install_tree
+grep -qx version=v1 "$(ST fs/staged.env)" || fail fs_install_version
+grep -qx 'tree=[0-9a-f]\{64\}' "$(ST fs/staged.env)" || fail fs_install_tree_hash
+logged 'image unmount F' fs_install_unmount; logged 'rmi F' fs_install_rmi
+run rollback; has 'X5H_OTA_PASS rollback' fs_rollback_staged
+[ ! -e "$T/fsdir.staged" ] && [ ! -e "$(ST fs/staged.env)" ] || fail fs_rollback_staged_left
+# The hook removes <DIR>.staged, so a relative DIR is no profile.
+reset_case; sed -i 's/^DIR=.*/DIR=fsdir/' "$T/profile/fs.conf"
+run status; bad status no_profile fs_relative_dir
+# A trailing / puts <DIR>.staged inside the live tree.
+sed -i "s|^DIR=.*|DIR=$T/fsdir/|" "$T/profile/fs.conf"
+run status; bad status no_profile fs_trailing_slash
+
+reset_case; mkfs F v1; ref "$FD" F; mv "$(FT bin/a)" "$T/a.elf"; ln -s "$T/a.elf" "$(FT bin/a)"
+fsbad fs_symlink bad_tree
+reset_case; mkfs F v1; ref "$FD" F; elf '\267\000' 'MZ\220\000' > "$(FT bin/a)"
+fsbad fs_not_elf bad_tree
+reset_case; mkfs F v1; ref "$FD" F; elf '\076\000' > "$(FT bin/a)"
+fsbad fs_wrong_machine bad_tree
+reset_case; mkfs F v1; ref "$FD" F; rm "$(FT etc/c.bin)"
+fsbad fs_missing bad_tree
+# A second word of REQUIRED_FILES counts too.
+reset_case; mkfs F v1; ref "$FD" F; sed -i 's/^REQUIRED_FILES=.*/& etc\/d.bin/' "$T/profile/fs.conf"
+fsbad fs_missing_second bad_tree
+reset_case; mkfs F v1; ref "$FD" F; echo x > "$(FT 'etc/a b')"
+fsbad fs_space bad_tree
+# A quote or a backslash stops xargs of the tree hash early.
+for n in "b'c" 'b"c' 'b\c'; do
+    reset_case; mkfs F v1; ref "$FD" F; echo x > "$(FT "etc/$n")"
+    fsbad "fs_quote[$n]" bad_tree
+done
+reset_case; mkfs F v1; ref "$FD" F
+X5H_OTA_FILES_MAX=10 fsbad fs_too_large too_large
+reset_case; mkfs F v1; ref "$FD" F; : > "$T/cpfail.tree"
+fsbad fs_copy_fail state_write
+
+# fsup <case>: an old tree in $T/fsdir, then stage F as v1.
+fsup() {
+    mkdir -p "$T/fsdir/etc"; echo old > "$T/fsdir/etc/c.bin"
+    mkfs F v1; ref "$FD" F
+    run install fs "$FD"; has 'X5H_OTA_PASS install' "$1_install"
+}
+reset_case; fsup fs_activate; vpj journal.after.1 ready
+LM_STATE=active run activate
+has 'X5H_OTA_PASS activate' fs_activate; hasnt X5H_OTA_REBOOT_REQUIRED fs_activate_reboot
+grep -qx v1 "$T/fsdir/etc/c.bin" || fail fs_activate_new
+grep -qx old "$T/fsdir.previous/etc/c.bin" || fail fs_activate_previous
+[ ! -e "$T/fsdir.staged" ] || fail fs_activate_staged
+grep -qx version=none "$(ST fs/previous.env)" || fail fs_activate_prev_env
+run status; has 'X5H_OTA_STATUS component=fs version=v1 state=ok files=match' fs_activate_status
+echo v2 > "$T/fsdir/etc/c.bin"; run status
+has 'X5H_OTA_STATUS component=fs version=v1 state=ok files=mismatch' fs_mismatch
+
+reset_case; fsup fs_verify_failed; vpj journal.after.1; vpj journal.after.2 ready
+LM_STATE=active run activate
+bad activate verify_failed fs_verify_failed
+grep -qx old "$T/fsdir/etc/c.bin" || fail fs_verify_failed_tree
+run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_verify_failed_status
+
+# The second rename fails: undo puts the old tree back and keeps the stage.
+reset_case; fsup fs_files_write; : > "$T/mvfail"
+LM_STATE=active run activate; bad activate files_write fs_files_write
+grep -qx old "$T/fsdir/etc/c.bin" && [ -f "$T/fsdir.staged/bin/a" ] || fail fs_files_write_tree
+nopending fs_files_write
+run status; has 'X5H_OTA_STATUS component=fs version=none state=staged' fs_files_write_status
+
+# A power cut between the two renames leaves no $T/fsdir. verify restores it.
+# The ready line is there, so only the files condition fails the check.
+reset_case; fsup fs_powercut; : > "$T/mvcut"
+run activate
+[ ! -e "$T/mvcut" ] || fail fs_powercut_unused
+hasnt 'X5H_OTA_PASS activate' fs_powercut_act
+[ ! -e "$T/fsdir" ] || fail fs_powercut_cut
+vpj journal.boot ready; vpj journal.after.1 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_powercut
+grep -qx old "$T/fsdir/etc/c.bin" || fail fs_powercut_tree
+run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_powercut_status
+
+reset_case; mkdir -p "$T/state/fs"
+printf 'version=v1\nstate=ok\ntree=x\n' > "$(ST fs/installed.env)"
+printf 'version=none\nstate=ok\ntree=y\n' > "$(ST fs/previous.env)"
+echo 'fs update' > "$(ST pending)"
+run verify; bad verify rollback_failed fs_both_gone
+run status; has 'X5H_OTA_STATUS component=fs version=v1 state=rollback_failed files=mismatch' fs_both_gone_status
+
+reset_case; fsup fs_reboot_path
+LM_STATE=inactive run activate
+has X5H_OTA_REBOOT_REQUIRED fs_reboot_path_marker; has 'X5H_OTA_PASS activate' fs_reboot_path
+vpj journal.boot ready; newboot; run verify
+has 'X5H_OTA_PASS verify' fs_reboot_path_verify
+
+# Power cuts where <DIR> already holds the previous tree: the restore must
+# keep it there and not fail.
+# (a) The first activate, cut before the renames: no <DIR>.previous.
+reset_case; fsup fs_cut_first; : > "$T/rmcut"
+run activate
+[ ! -e "$T/rmcut" ] || fail fs_cut_first_unused
+vpj journal.after.1 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_cut_first
+grep -qx old "$T/fsdir/etc/c.bin" || fail fs_cut_first_tree
+run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_cut_first_status
+
+# (c) A later activate, cut before the old <DIR>.previous goes: <DIR> holds v1,
+# <DIR>.previous the stale old tree. The check fails, and v1 stays.
+reset_case; fsup fs_cut_later; vpj journal.after.1 ready
+LM_STATE=active run activate; has 'X5H_OTA_PASS activate' fs_cut_later_v1
+mkfs G v2; FD2="ghcr.io/youtalk/x5h-fs@sha256:$(printf 'b%.0s' $(seq 64))"; ref "$FD2" G
+run install fs "$FD2"; has 'X5H_OTA_PASS install' fs_cut_later_install
+: > "$T/rmcut"; run activate
+[ ! -e "$T/rmcut" ] || fail fs_cut_later_unused
+vpj journal.after.2 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_cut_later
+grep -qx v1 "$T/fsdir/etc/c.bin" || fail fs_cut_later_tree
+run status; has 'X5H_OTA_STATUS component=fs version=v1 state=rolled_back files=match' fs_cut_later_status
+
+# (b) A cut after both renames of a restore, before installed.env moves.
+reset_case; fsup fs_cut_restore; LM_STATE=inactive run activate; has 'X5H_OTA_PASS activate' fs_cut_restore_act
+echo "$T/fsdir.previous" > "$T/mvcut"; newboot; run verify
+[ ! -e "$T/mvcut" ] || fail fs_cut_restore_unused
+grep -qx old "$T/fsdir/etc/c.bin" && [ ! -e "$T/fsdir.previous" ] || fail fs_cut_restore_state
+vpj journal.after.1 ready; newboot; LM_STATE=active run verify
+bad verify verify_failed fs_cut_restore
+grep -qx old "$T/fsdir/etc/c.bin" || fail fs_cut_restore_tree
+run status; has 'X5H_OTA_STATUS component=fs version=none state=rolled_back files=match' fs_cut_restore_status
+
+# ---- the score component: the real profile file ----
+# The restart of score-datarouter.service comes before the stop of the launch manager.
+SD="ghcr.io/youtalk/x5h-score@sha256:$D64"
+# mkscore: the score image S (v1) with the files that score.conf requires.
+mkscore() {
+    s_=$T/podman/images/S/root/score
+    mkimg S arm64 x5h.ota.component=score org.opencontainers.image.version=v1
+    mkdir -p "$s_/bin" "$s_/lib" "$s_/etc/demo"
+    for f in launch_manager datarouter; do elf '\267\000' > "$s_/bin/$f"; done
+    echo so > "$s_/lib/libscore_vp.so"; echo cfg > "$s_/etc/demo/launch_manager_config.bin"
+}
+reset_case
+mkscore
+ref "$SD" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
+run install score "$SD"; has 'X5H_OTA_PASS install' score_install
+vpj journal.after.1 ready
+LM_STATE=active run activate
+has 'X5H_OTA_PASS activate' score_activate; hasnt X5H_OTA_REBOOT_REQUIRED score_reboot
+[ -f "$T/score/bin/launch_manager" ] || fail score_tree
+[ "$(grep -x -e 'restart score-datarouter.service' -e 'stop score-lm.service' "$T/systemctl.log")" = \
+$'restart score-datarouter.service\nstop score-lm.service' ] || fail score_pre_unit_order
+run status; has 'X5H_OTA_STATUS component=score version=v1 state=ok files=match' score_status
+# ---- the camera and bridge components: the real profile files ----
+# stage <component> <repo name> <image name> <old id> <new id>: :latest holds the old image, then stage the new one.
+stage() {
+    d="ghcr.io/youtalk/$2@sha256:$D64"
+    mkimg "$4" arm64 x5h.ota.component="$1" org.opencontainers.image.version=v0
+    echo "$4" > "$T/podman/tags/localhost_$3_latest"
+    mkimg "$5" arm64 x5h.ota.component="$1" org.opencontainers.image.version=v1; ref "$d" "$5"
+    run install "$1" "$d"; has 'X5H_OTA_PASS install' "$1_install"
+}
+ctr_() { echo "$2" > "$T/podman/containers/$1"; }
+# bridge_ctrs <dir> <image>: the three bridge containers, running <image>, in $T/<dir>.
+bridge_ctrs() {
+    mkdir -p "$T/$1"; for c in x5h-demo-bridge x5h-demo-restamp x5h-demo-hb; do echo "true $2" > "$T/$1/$c"; done
+}
+stage_bridge() { stage bridge x5h-demo-bridge x5h-demo-bridge OLD B; }
+# camera_profile: the launch manager restarts, and the container must run the new image.
+reset_case; stage camera x5h-camera x5h-image-republish OLD K; ctr_ x5h-image-republish 'true K'
+LM_STATE=active run activate; has 'X5H_OTA_PASS activate' camera_profile; hasnt X5H_OTA_REBOOT_REQUIRED camera_profile_reboot
+run status; has 'X5H_OTA_STATUS component=camera version=v1 state=ok' camera_status
+reset_case; stage camera x5h-camera x5h-image-republish OLD K; ctr_ x5h-image-republish 'true OLD'
+LM_STATE=active run activate; bad activate verify_failed camera_old_image
+
+# bridge_profile: one restart of the three units.
+reset_case; stage_bridge; bridge_ctrs containers.after.1 B; bridge_ctrs containers.after.2 OLD
+TIMEOUT=20 LM_STATE=active run activate; has 'X5H_OTA_PASS activate' bridge_profile
+[ "$(sys | grep -cx 'restart x5h-demo-bridge.service x5h-demo-restamp.service x5h-demo-hb.service')" = 1 ] || fail "bridge_restart $(sys)"
+# bridge_restart_loop: x5h-demo-hb stops running on look 3.
+reset_case; stage_bridge; bridge_ctrs containers.after.1 B; bridge_ctrs containers.after.2 OLD
+mkdir -p "$T/containers.sleep.2"; echo 'false B' > "$T/containers.sleep.2/x5h-demo-hb"
+TIMEOUT=20 LM_STATE=active run activate; bad activate verify_failed bridge_restart_loop
+
+# all_six: every component staged, one reboot, six lines of status in profile order.
+reset_case; base; run init "$T/p0.bin"
+mkcr52 C "$T/fix/p1.bin" "$T/fix/elf1.elf" v1; ref "$CD" C; run install cr52 "$CD"; has 'X5H_OTA_PASS install' all_six_cr52
+vpup all_six_vp
+stage camera x5h-camera x5h-image-republish OLD K
+mkscore
+ref "$SD" S; mkdir -p "$T/score/etc"; run install score "$SD"; has 'X5H_OTA_PASS install' all_six_score
+stage_bridge
+mkimg D arm64 x5h.ota.component=dashboard org.opencontainers.image.version=v1; ref "$DD" D; run install dashboard "$DD"
+has 'X5H_OTA_PASS install' all_six_dashboard
+LM_STATE=active run activate
+has X5H_OTA_REBOOT_REQUIRED all_six_reboot; has 'X5H_OTA_PASS activate' all_six_activate
+ctr_ x5h-image-republish 'true K'; ctr_ x5h-dashboard 'true D healthy'; bridge_ctrs podman/containers B
+hb 41 42; vpj journal.boot ready; newboot; TIMEOUT=20 LM_STATE=active run verify
+has 'X5H_OTA_PASS verify' all_six_verify
+run status
+[ "$(printf '%s\n' "$out" | grep '^X5H_OTA_STATUS' | grep -v component=fs | sed 's/.*component=\([a-z0-9]*\).*state=\([a-z_]*\).*/\1 \2/' | tr '\n' ,)" = \
+'cr52 ok,visionpilot ok,camera ok,score ok,bridge ok,dashboard ok,' ] || fail "all_six_status $out"
+
+# mixed_rb: cr52, visionpilot, score and dashboard, each with a previous
+# version. The ready line never shows, so verify rolls all four back over a
+# second reboot, and the next boot passes the old versions.
+reset_case; base; run init "$T/p0.bin"
+mkcr52 C "$T/fix/p1.bin" "$T/fix/elf1.elf" v1; ref "$CD" C; run install cr52 "$CD"; has 'X5H_OTA_PASS install' mixed_rb_cr52
+vpup mixed_rb_vp
+mkscore
+ref "$SD" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
+run install score "$SD"; has 'X5H_OTA_PASS install' mixed_rb_score
+stage dashboard x5h-dashboard x5h-dashboard DO D
+LM_STATE=active run activate
+has X5H_OTA_REBOOT_REQUIRED mixed_rb_reboot; has 'X5H_OTA_PASS activate' mixed_rb_activate
+ctr_ x5h-dashboard 'true D healthy'; hb 41 42; vpj journal.boot; newboot; LM_STATE=active run verify
+bad verify verify_failed mixed_rb_fail
+[ "$(sys | tail -n 1)" = reboot ] || fail "mixed_rb_fail_reboot $(sys)"
+[ "$(cat "$(ST pending)")" = $'visionpilot rollback\ndashboard rollback\nscore rollback\ncr52 rollback' ] ||
+    fail "mixed_rb_pending $(cat "$(ST pending)")"
+ctr_ x5h-dashboard 'true DO healthy'; hb 7 8; vpj journal.boot ready; newboot; LM_STATE=active run verify
+has 'X5H_OTA_PASS verify' mixed_rb_pass
+nopending mixed_rb_pass
+grep -qx old "$T/score/etc/c.bin" && [ ! -e "$T/score/bin" ] || fail mixed_rb_tree
+[ "$(tagof latest)" = B ] && [ "$(cat "$T/podman/tags/localhost_x5h-dashboard_latest")" = DO ] || fail mixed_rb_latest
+run status
+[ "$(printf '%s\n' "$out" | grep '^X5H_OTA_STATUS' | grep -v component=fs)" = "\
+X5H_OTA_STATUS component=cr52 version=baseline state=rolled_back slot=match
+X5H_OTA_STATUS component=visionpilot version=none state=rolled_back
+X5H_OTA_STATUS component=camera version=none state=ok
+X5H_OTA_STATUS component=score version=none state=rolled_back files=match
+X5H_OTA_STATUS component=bridge version=none state=ok
+X5H_OTA_STATUS component=dashboard version=none state=rolled_back" ] || fail "mixed_rb_status $out"
 exit 0 # the outer run prints TEST_PASS

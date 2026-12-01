@@ -1,11 +1,11 @@
 #!/bin/sh
 # x5h-ota: OTA hook for the X5H board. An update agent calls it to stage,
-# apply and judge two components: the VisionPilot image and the CR52 slot.
+# apply and judge the components that the profile lists.
 #   x5h-ota init <payload-file>
-#   x5h-ota install <visionpilot|cr52> <source>
+#   x5h-ota install <component> <source>
 #   x5h-ota activate | status | rollback | verify
-# State and conf files are read with sed, never sourced: a version string
-# comes from an artifact.
+# State, conf and profile files are read with sed, never sourced: a version
+# string comes from an artifact.
 set -u
 
 S=${X5H_OTA_STATE:-/var/lib/x5h-ota}
@@ -15,18 +15,36 @@ LOCK=${X5H_OTA_LOCK:-/run/x5h-ota.lock}
 DIRECT=${X5H_OTA_DIRECT-iflag=direct}
 TIMEOUT=${X5H_OTA_TIMEOUT:-120}
 BOOTID=${X5H_OTA_BOOT_ID:-/proc/sys/kernel/random/boot_id}
-VPIMG=localhost/x5h-visionpilot
-VPREPO=ghcr.io/youtalk/x5h-visionpilot
-CRREPO=ghcr.io/youtalk/x5h-cr52-si
-# VisionPilot's backend ready string (merged_backend.cpp). grep -F finds it
-# anywhere in a journal line.
-READY='[MergedBackend] Ready'
+PROFILE=${X5H_OTA_PROFILE:-/etc/x5h-ota/profile}
+FMAX=${X5H_OTA_FILES_MAX:-268435456}
 # 1 once an update failed its check in this call: the final marker is then FAIL.
 failed=0
 
 die() { printf 'X5H_OTA_FAIL %s reason=%s\n' "$1" "$2"; exit 1; }
 
 env_get() { sed -n "/^$2=/{s///p;q;}" "$1" 2>/dev/null; }
+hget() { env_get "$PROFILE/host.conf" "$1"; }
+pget() { env_get "$PROFILE/$1.conf" "$2"; }
+
+# profile_load: set COMPONENTS and SL (the slot component, if any), or
+# return 1.
+profile_load() {
+    COMPONENTS=$(hget COMPONENTS) SL=
+    [ -n "$COMPONENTS" ] || return 1
+    for c in $COMPONENTS; do
+        [ -f "$PROFILE/$c.conf" ] || return 1
+        case $(pget "$c" KIND) in
+        image) ;;
+        # The hook removes <DIR>.staged and <DIR>.previous: DIR must be absolute,
+        # with no trailing / (that puts <DIR>.staged inside the tree).
+        files) case $(pget "$c" DIR) in */) return 1 ;; /?*) ;; *) return 1 ;; esac ;;
+        slot) [ -z "$SL" ] || return 1; SL=$c ;;
+        *) return 1 ;;
+        esac
+        case $(pget "$c" GROUP) in reboot | lm | units) ;; *) return 1 ;; esac
+        case $(pget "$c" ARCH) in arm64 | amd64) ;; *) return 1 ;; esac
+    done
+}
 
 # env_put <file> <key=value>...: replace the whole file through a temp file.
 env_put() {
@@ -41,11 +59,11 @@ valid_version() {
 
 tagid() { podman image inspect -f '{{.Id}}' "$1" 2>/dev/null; }
 
-# retag <tag> <id>: point $VPIMG:<tag> at <id>, or remove the tag for an empty
-# id. Returns 0 only if the tag then holds <id>.
+# retag <name:tag> <id>: point the tag at <id>, or remove the tag for an
+# empty id. Returns 0 only if the tag then holds <id>.
 retag() {
-    if [ -n "$2" ]; then podman tag "$2" "$VPIMG:$1"; else podman rmi "$VPIMG:$1"; fi > /dev/null 2>&1
-    [ "$(tagid "$VPIMG:$1")" = "$2" ]
+    if [ -n "$2" ]; then podman tag "$2" "$1"; else podman rmi "$1"; fi > /dev/null 2>&1
+    [ "$(tagid "$1")" = "$2" ]
 }
 
 # drop_image <id>: remove an image that holds no name. Never fails.
@@ -65,7 +83,7 @@ fetch() {
         [ -f "$2" ] || return 2
         ref=oci-archive:$2 ;;
     *)
-        if [ "$1" = visionpilot ]; then repo=$VPREPO; else repo=$CRREPO; fi
+        repo=$(pget "$1" REPO)
         case $2 in "$repo"@sha256:*) h=${2#"$repo"@sha256:} ;; *) return 2 ;; esac
         [ ${#h} -eq 64 ] || return 2
         case $h in *[!0-9a-f]*) return 2 ;; esac
@@ -73,13 +91,18 @@ fetch() {
     esac
     # A pulled archive applies the name stored in it. Put the hook's tags back
     # if the pull moved any of them (podman 4.x moves :latest).
-    o1=$(tagid "$VPIMG:latest"); o2=$(tagid "$VPIMG:previous"); o3=$(tagid "$VPIMG:staged")
+    old=
+    for c in $COMPONENTS; do
+        [ "$(pget "$c" KIND)" = image ] || continue
+        i=$(pget "$c" IMAGE)
+        for t in latest previous staged; do old="$old $i:$t=$(tagid "$i:$t")"; done
+    done
     id=$(podman pull -q "$ref" 2>/dev/null) || return 3
     id=$(podman image inspect -f '{{.Id}}' "$id" 2>/dev/null) || return 3
     moved=0
-    for t in latest:"$o1" previous:"$o2" staged:"$o3"; do
-        [ "$(tagid "$VPIMG:${t%%:*}")" = "${t#*:}" ] && continue
-        moved=1; retag "${t%%:*}" "${t#*:}"
+    for t in $old; do
+        [ "$(tagid "${t%%=*}")" = "${t#*=}" ] && continue
+        moved=1; retag "${t%%=*}" "${t#*=}"
     done
     if [ $moved = 1 ]; then drop_image "$id"; return 2; fi
     printf '%s\n' "$id"
@@ -95,6 +118,8 @@ conf_load() {
 
 label() { podman image inspect -f "{{index .Labels \"$2\"}}" "$1" 2>/dev/null; }
 sum() { sha256sum "$1" | { read -r h _; echo "$h"; }; }
+# tree_hash <dir>: the SHA-256 of the sorted sha256sum list of the files.
+tree_hash() { (cd "$1" && find . -type f | LC_ALL=C sort | xargs sha256sum) 2>/dev/null | sum -; }
 
 # stage <component> <image id>: check the image and write the staged state.
 # On failure it sets $reason and returns 1.
@@ -102,24 +127,56 @@ stage() {
     ver=$(label "$2" org.opencontainers.image.version)
     [ "$(label "$2" x5h.ota.component)" = "$1" ] || { reason=bad_label; return 1; }
     valid_version "$ver" || { reason=bad_version; return 1; }
-    [ "$(podman image inspect -f '{{.Architecture}}' "$2" 2>/dev/null)" = arm64 ] ||
+    [ "$(podman image inspect -f '{{.Architecture}}' "$2" 2>/dev/null)" = "$(pget "$1" ARCH)" ] ||
         { reason=bad_arch; return 1; }
-    if [ "$1" = visionpilot ]; then
-        podman tag "$2" "$VPIMG:staged" || { reason=pull_failed; return 1; }
-        env_put "$S/visionpilot/staged.env" "version=$ver" "image=$2" ||
-            { reason=state_write; return 1; }
-        return 0
-    fi
-    w=$S/cr52/work
-    mkdir -p "$S/cr52" || { reason=state_write; return 1; }
+    case $(pget "$1" KIND) in
+    image)
+        podman tag "$2" "$(pget "$1" IMAGE):staged" || { reason=pull_failed; return 1; }
+        env_put "$S/$1/staged.env" "version=$ver" "image=$2" || { reason=state_write; return 1; } ;;
+    files) stage_files "$1" "$2" ;;
+    slot) stage_slot "$1" "$2" ;;
+    esac
+}
+
+# stage_files <component> <image id>: copy the tree /<component> of the image
+# to <DIR>.staged and check the copy. cmd_install removes it after a failure.
+stage_files() {
+    d=$(pget "$1" DIR)
+    mkdir -p "$S/$1" && rm -f "$S/$1/staged.env" && rm -rf "$d.staged" || { reason=state_write; return 1; }
+    mnt=$(podman image mount "$2" 2>/dev/null) || { reason=mount_failed; return 1; }
+    # The source is not trusted: only regular files and directories, and no
+    # blank, quote or backslash in a name (xargs of tree_hash splits on blanks
+    # and stops early at a quote or a backslash).
+    [ -d "$mnt/$1" ] && [ -z "$(find "$mnt/$1" ! -type f ! -type d -o -name '*[[:space:]]*' \
+        -o -name "*['\"]*" -o -name '*\\*' 2>/dev/null | head -n 1)" ] || { reason=bad_tree; return 1; }
+    [ "$(du -sb "$mnt/$1" 2>/dev/null | { read -r n _; echo "$n"; })" -le "$FMAX" ] 2>/dev/null ||
+        { reason=too_large; return 1; }
+    cp -R "$mnt/$1" "$d.staged" || { reason=state_write; return 1; }
+    case $(pget "$1" ARCH) in arm64) m=b700 ;; amd64) m=3e00 ;; esac
+    # 20 bytes: the ELF magic first, the machine in bytes 18 and 19.
+    for f in $(pget "$1" ELF_FILES); do
+        h=$(od -A n -t x1 -N 20 "$d.staged/$f" 2>/dev/null | tr -d ' \n')
+        case $h in 7f454c46*"$m") [ ${#h} -eq 40 ] ;; *) false ;; esac || { reason=bad_tree; return 1; }
+    done
+    for f in $(pget "$1" REQUIRED_FILES); do
+        [ -f "$d.staged/$f" ] || { reason=bad_tree; return 1; }
+    done
+    env_put "$S/$1/staged.env" "version=$ver" "tree=$(tree_hash "$d.staged")" || { reason=state_write; return 1; }
+}
+
+# stage_slot <component> <image id>: copy and check the payload and the ELF.
+stage_slot() {
+    # set -- below replaces $1, so keep the state directory in sd.
+    sd=$S/$1 w=$S/$1/work
+    mkdir -p "$sd" || { reason=state_write; return 1; }
     mnt=$(podman image mount "$2" 2>/dev/null) || { reason=mount_failed; return 1; }
     # The source is not trusted: no symlinks, and the payload copy has a cap.
-    [ -d "$mnt/cr52" ] && [ ! -h "$mnt/cr52" ] || { reason=bad_hash; return 1; }
+    [ -d "$mnt/$1" ] && [ ! -h "$mnt/$1" ] || { reason=bad_hash; return 1; }
     for f in slot.bin actuation_x5h.elf; do
-        [ -f "$mnt/cr52/$f" ] && [ ! -h "$mnt/cr52/$f" ] || { reason=bad_hash; return 1; }
+        [ -f "$mnt/$1/$f" ] && [ ! -h "$mnt/$1/$f" ] || { reason=bad_hash; return 1; }
     done
     max=$((SLOT_SECTORS * 4096))
-    head -c $((max + 1)) "$mnt/cr52/slot.bin" > "$w.bin" && cp "$mnt/cr52/actuation_x5h.elf" "$w.elf" ||
+    head -c $((max + 1)) "$mnt/$1/slot.bin" > "$w.bin" && cp "$mnt/$1/actuation_x5h.elf" "$w.elf" ||
         { reason=state_write; return 1; }
     bytes=$(($(wc -c < "$w.bin")))
     [ "$bytes" -le "$max" ] || { reason=too_large; return 1; }
@@ -134,24 +191,28 @@ stage() {
     done
     [ "$(head -c 4 "$w.elf" | od -A n -t x1 | tr -d ' \n')" = 7f454c46 ] ||
         { reason=no_elf_magic; return 1; }
-    mv "$w.bin" "$S/cr52/staged.bin" && mv "$w.elf" "$S/cr52/staged.elf" &&
-        env_put "$S/cr52/staged.env" "version=$ver" "sha256=$h1" "elf_sha256=$h2" "bytes=$bytes" ||
+    mv "$w.bin" "$sd/staged.bin" && mv "$w.elf" "$sd/staged.elf" &&
+        env_put "$sd/staged.env" "version=$ver" "sha256=$h1" "elf_sha256=$h2" "bytes=$bytes" ||
         { reason=state_write; return 1; }
 }
 
 cmd_install() {
-    if [ "$1" = cr52 ] && ! conf_load; then die install no_conf; fi
+    if [ "$1" = "$SL" ] && ! conf_load; then die install no_conf; fi
     id=$(fetch "$1" "$2"); r=$?
     case $r in 0) ;; 2) die install bad_source ;; *) die install pull_failed ;; esac
     stage "$1" "$id"; r=$?
     # Cleanup never fails the command.
-    if [ "$1" = cr52 ]; then
+    case $(pget "$1" KIND) in
+    image) [ "$r" = 0 ] || drop_image "$id" ;;
+    files)
         podman image unmount "$id" > /dev/null 2>&1
-        rm -f "$S/cr52/work.bin" "$S/cr52/work.elf"
-        drop_image "$id"
-    elif [ "$r" != 0 ]; then
-        drop_image "$id"
-    fi
+        [ "$r" = 0 ] || { rm -f "$S/$1/staged.env"; rm -rf "$(pget "$1" DIR).staged"; }
+        drop_image "$id" ;;
+    slot)
+        podman image unmount "$id" > /dev/null 2>&1
+        rm -f "$S/$1/work.bin" "$S/$1/work.elf"
+        drop_image "$id" ;;
+    esac
     [ "$r" = 0 ] || die install "$reason"
     echo 'X5H_OTA_PASS install'
 }
@@ -159,9 +220,32 @@ cmd_install() {
 # discard_staged <component>: drop a staged update that was never applied.
 discard_staged() {
     [ -f "$S/$1/staged.env" ] || return 1
-    rm -f "$S/$1/staged.env" "$S/$1/staged.bin" "$S/$1/staged.elf"
-    [ "$1" != visionpilot ] || podman rmi "$VPIMG:staged" > /dev/null 2>&1
+    rm -f "$S/$1/staged.env"
+    case $(pget "$1" KIND) in
+    image) podman rmi "$(pget "$1" IMAGE):staged" > /dev/null 2>&1 ;;
+    files) rm -rf "$(pget "$1" DIR).staged" ;;
+    slot) rm -f "$S/$1/staged.bin" "$S/$1/staged.elf" ;;
+    esac
     return 0
+}
+
+# files_back <dir>: put <dir>.previous back as <dir>. A <dir> that is there
+# moves to <dir>.staged first. With no <dir>.previous it changes nothing and
+# fails. Call it in the main shell (the power-cut test kills the parent of mv).
+files_back() {
+    [ -d "$1.previous" ] || return 1
+    if [ -d "$1" ]; then rm -rf "$1.staged" && mv "$1" "$1.staged" || return 1; fi
+    mv "$1.previous" "$1"
+}
+
+# files_check <component>: match|mismatch of the tree in DIR and the
+# installed tree hash.
+files_check() {
+    if [ "$(tree_hash "$(pget "$1" DIR)")" = "$(env_get "$S/$1/installed.env" tree)" ]; then
+        echo match
+    else
+        echo mismatch
+    fi
 }
 
 # rollback: discard staged components. With none staged, restore the
@@ -169,7 +253,7 @@ discard_staged() {
 # rollback never restores the version before a good one.
 cmd_rollback() {
     n=0
-    for c in cr52 visionpilot; do discard_staged "$c" && n=1; done
+    for c in $COMPONENTS; do discard_staged "$c" && n=1; done
     if [ "$n" = 1 ]; then rm -f "$S/last"; echo 'X5H_OTA_PASS rollback'; exit 0; fi
     [ -s "$S/last" ] || die rollback nothing_to_roll_back
     roll rollback $(cat "$S/last")
@@ -211,9 +295,9 @@ slot_write() {
         dd if="$1" bs=4096 skip="$SLOT_SKIP" count="$SLOT_SECTORS" $DIRECT 2>/dev/null | cmp -s - "$2"
 }
 
-# slot_check: slot=match|mismatch for an installed cr52.
+# slot_check: slot=match|mismatch for the installed slot component.
 slot_check() {
-    e=$S/cr52/installed.env
+    e=$S/$SL/installed.env
     if conf_load && [ -f "$FW" ] && [ "$(sum "$FW")" = "$(env_get "$e" elf_sha256)" ] &&
         slot_find "$(env_get "$e" sha256)" "$(env_get "$e" bytes)" > /dev/null; then
         echo match
@@ -223,6 +307,7 @@ slot_check() {
 }
 
 cmd_init() {
+    [ -n "$SL" ] || die init bad_component
     conf_load || die init no_conf
     [ -f "$FW" ] || die init no_firmware
     [ -f "$1" ] && bytes=$(($(wc -c < "$1"))) &&
@@ -230,23 +315,48 @@ cmd_init() {
     h=$(sum "$1")
     slot_find "$h" "$bytes" > /dev/null; r=$?
     case $r in 0) ;; 3) die init slot_ambiguous ;; *) die init slot_not_found ;; esac
-    env_put "$S/cr52/installed.env" version=baseline state=ok "sha256=$h" \
+    env_put "$S/$SL/installed.env" version=baseline state=ok "sha256=$h" \
         "elf_sha256=$(sum "$FW")" "bytes=$bytes" || die init state_write
     echo 'X5H_OTA_PASS init'
 }
 
-# start_kind <components>: reboot with cr52 in the list or with the launch
-# manager not active, otherwise restart.
+# start_kind <components>: reboot with a component of the group reboot in
+# the list, or with one of the group lm and the launch manager not active.
+# Otherwise restart.
 start_kind() {
-    case " $* " in *" cr52 "*) echo reboot; return ;; esac
-    if [ "$(systemctl is-active score-lm.service 2>/dev/null)" = active ]; then echo restart; else echo reboot; fi
+    for k; do
+        case $(pget "$k" GROUP) in
+        reboot) echo reboot; return ;;
+        lm) [ "$(systemctl is-active "$(hget LM_UNIT)" 2>/dev/null)" = active ] || { echo reboot; return; } ;;
+        esac
+    done
+    echo restart
 }
 
-# lm_restart: the booth reset sequence (spec section 10).
+# lm_restart: the booth reset sequence (spec section 10). A host with no
+# Safety Island link sends no signal.
 lm_restart() {
-    systemctl stop score-lm.service
-    systemctl kill -s USR2 x5h-si-link.service
-    systemctl start score-lm.service
+    lm=$(hget LM_UNIT); si=$(hget SI_LINK_UNIT)
+    systemctl stop "$lm"
+    [ -z "$si" ] || systemctl kill -s USR2 "$si"
+    systemctl start "$lm"
+}
+
+# start_groups <components>: the restart path. Restart the PRE_UNITS of all
+# components, then the launch manager once if the group lm is in the list,
+# then the UNITS of the group units in one call.
+start_groups() {
+    pre= lmc= un=
+    for k; do
+        sv=$(pget "$k" PRE_UNITS); [ -z "$sv" ] || pre="$pre $sv"
+        case $(pget "$k" GROUP) in
+        lm) lmc=1 ;;
+        units) sv=$(pget "$k" UNITS); [ -z "$sv" ] || un="$un $sv" ;;
+        esac
+    done
+    [ -z "$pre" ] || systemctl restart $pre
+    [ -z "$lmc" ] || lm_restart
+    [ -z "$un" ] || systemctl restart $un
 }
 
 # comps: the components that pending names.
@@ -261,33 +371,61 @@ set_state() {
 # hb_rising: the last two hb seq numbers of this boot rise. It never reads
 # fault=: with no camera, fault=1 is normal.
 hb_rising() {
-    set -- $(journalctl -b -u x5h-si-link -o cat 2>/dev/null |
+    set -- $(journalctl -b -u "$(hget SI_LINK_UNIT)" -o cat 2>/dev/null |
         sed -n 's/.*hb seq=\([0-9][0-9]*\).*/\1/p' | tail -n 2)
     [ $# -eq 2 ] && [ "$2" -gt "$1" ]
 }
 
-# check <since> <components>: one look at the pass conditions (spec section
-# 10). An empty <since> means this boot.
+# check <since> <component>: one look at the pass conditions of one component
+# (spec section 10). An empty <since> means this boot. A key that the profile
+# does not set adds no condition.
 check() {
-    cs=$1; shift
-    for cc; do
-        case $cc in
-        cr52) hb_rising && [ "$(slot_check)" = match ] ;;
-        visionpilot)
-            if [ -n "$cs" ]; then cw="-b --since @$cs"; else cw=-b; fi
-            journalctl $cw -t x5h-vp -o cat 2>/dev/null | grep -qF "$READY" &&
-                [ "$(tagid "$VPIMG:latest")" = "$(env_get "$S/visionpilot/installed.env" image)" ] ;;
-        *) false ;;
-        esac || return 1
+    case $(pget "$2" KIND) in
+    slot) hb_rising && [ "$(slot_check)" = match ]; return ;;
+    image | files) ;;
+    *) return 1 ;;
+    esac
+    ci=$(env_get "$S/$2/installed.env" image) cr=$(pget "$2" READY_LINE) hl=$(pget "$2" HEALTH)
+    if [ -n "$cr" ]; then
+        # grep -F finds the ready line anywhere in a journal line.
+        if [ -n "$1" ]; then cw="-b --since @$1"; else cw=-b; fi
+        journalctl $cw -t "$(pget "$2" READY_TAG)" -o cat 2>/dev/null | grep -qF "$cr" || return 1
+    fi
+    case $(pget "$2" KIND) in
+    image) [ "$(tagid "$(pget "$2" IMAGE):latest")" = "$ci" ] || return 1 ;;
+    files) [ "$(files_check "$2")" = match ] || return 1 ;;
+    esac
+    for cu in $(pget "$2" UNITS); do
+        [ "$(systemctl is-active "$cu" 2>/dev/null)" = active ] || return 1
+    done
+    # A container with no health state prints an empty third field. The if
+    # guards podman 5, where State.Health is nil and the plain field fails.
+    for ct in $(pget "$2" CONTAINERS); do
+        podman container inspect -f '{{.State.Running}} {{.Image}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$ct" 2>/dev/null |
+            { read -r cn cm ch; [ "$cn $cm" = "true $ci" ] && { [ "$hl" != 1 ] || [ "$ch" = healthy ]; }; } ||
+            return 1
     done
 }
 
 # judge <since> <components>: one look, then up to X5H_OTA_TIMEOUT/2 more
-# looks 2 s apart, until all pass (0) or none is left (1). It counts looks, not
-# clock time: the board has no RTC, and chrony steps the clock.
+# looks 2 s apart, until all pass (0) or none is left (1). A component passes
+# after STABLE passing looks in sequence (default 1), and all must pass in the
+# same look. It counts looks, not clock time: the board has no RTC, and chrony
+# steps the clock.
 judge() {
-    jn=$((TIMEOUT / 2))
-    until check "$@"; do
+    js=$1; shift; jn=$((TIMEOUT / 2)) jok=
+    while :; do
+        jall=1 jnew=
+        for jc; do
+            jk=0
+            for o in $jok; do [ "${o%%=*}" != "$jc" ] || jk=${o#*=}; done
+            if check "$js" "$jc"; then jk=$((jk + 1)); else jk=0; fi
+            jst=$(pget "$jc" STABLE)
+            [ "$jk" -ge "${jst:-1}" ] || jall=0
+            jnew="$jnew $jc=$jk"
+        done
+        jok=$jnew
+        [ "$jall" = 0 ] || return 0
         [ "$jn" -gt 0 ] || return 1
         jn=$((jn - 1)); sleep 2
     done
@@ -302,24 +440,30 @@ give_up() {
 }
 
 # restore <component>: put the previous version back and make previous.env
-# the installed one. Call it in the main shell (slot_write).
-# ponytail: the replaced visionpilot image stays untagged on the disk; its
+# the installed one. Call it in the main shell (slot_write, files_back).
+# ponytail: the replaced image stays untagged on the disk; its
 # container still runs here, so an rmi would fail. Prune it by hand if needed.
 restore() {
     rp=$S/$1/previous.env
     [ -f "$rp" ] || return 1
-    if [ "$1" = cr52 ]; then
+    case $(pget "$1" KIND) in
+    slot)
         conf_load || return 1
         # A cut inside activate leaves the staged payload in the slot, and a cut
         # after a restore write the previous one (writing it again is harmless).
         for rf in installed staged previous; do
-            rd=$(slot_find "$(env_get "$S/cr52/$rf.env" sha256)" "$(env_get "$S/cr52/$rf.env" bytes)") && break
+            rd=$(slot_find "$(env_get "$S/$1/$rf.env" sha256)" "$(env_get "$S/$1/$rf.env" bytes)") && break
         done || return 1
-        slot_write "$rd" "$S/cr52/previous.bin" || return 1
-        cmp -s "$S/cr52/previous.elf" "$FW" || cp "$S/cr52/previous.elf" "$FW" || return 1
-    else
-        retag latest "$(env_get "$rp" image)" || return 1
-    fi
+        slot_write "$rd" "$S/$1/previous.bin" || return 1
+        cmp -s "$S/$1/previous.elf" "$FW" || cp "$S/$1/previous.elf" "$FW" || return 1 ;;
+    image) retag "$(pget "$1" IMAGE):latest" "$(env_get "$rp" image)" || return 1 ;;
+    files)
+        # A cut before the renames of activate, or after those of a restore,
+        # leaves the previous tree in DIR. Then there is nothing to move.
+        rd=$(pget "$1" DIR)
+        [ "$(tree_hash "$rd")" = "$(env_get "$rp" tree)" ] || files_back "$rd" || return 1 ;;
+    *) return 1 ;;
+    esac
     cp "$rp" "$S/$1/installed.env.tmp" && mv "$S/$1/installed.env.tmp" "$S/$1/installed.env" && sync ||
         return 1
     discard_staged "$1"
@@ -342,7 +486,7 @@ roll() {
 # leaves the check to verify at the next boot.
 begin() {
     if [ "$(start_kind $(comps))" = restart ]; then
-        since=$(date +%s); lm_restart; settle "$1" "$since" # settle never returns
+        since=$(date +%s); start_groups $(comps); settle "$1" "$since" # settle never returns
     fi
     if [ "$failed" = 1 ]; then m="X5H_OTA_FAIL $1 reason=verify_failed"; else m="X5H_OTA_PASS $1"; fi
     if [ "$1" = verify ]; then echo "$m"; systemctl reboot; exit 1; fi
@@ -382,69 +526,98 @@ cmd_verify() {
 # shell, so slot_write keeps its parent.
 undo() {
     r=$1 bad=
-    rm -f "$S/cr52/full.bin" "$S/cr52/installed.env.tmp" "$S/visionpilot/installed.env.tmp" "$S/last.tmp"
-    if [ "$wrote" = 1 ]; then slot_write "$dev" "$S/cr52/previous.bin" || bad=cr52; fi
+    rm -f "$S/$SL/full.bin" "$S/last.tmp"
+    for c in $list; do rm -f "$S/$c/installed.env.tmp"; done
+    if [ "$wrote" = 1 ]; then slot_write "$dev" "$S/$SL/previous.bin" || bad=$SL; fi
     if [ "$fwc" = 1 ]; then
-        cmp -s "$S/cr52/previous.elf" "$FW" || cp "$S/cr52/previous.elf" "$FW" || bad=cr52
+        cmp -s "$S/$SL/previous.elf" "$FW" || cp "$S/$SL/previous.elf" "$FW" || bad=$SL
     fi
-    if [ "$vpb" = 1 ]; then
-        retag latest "$old_latest" || bad="$bad visionpilot"
-        retag previous "$old_prev" || bad="$bad visionpilot"
+    if [ "$tb" = 1 ]; then
+        for o in $olds; do
+            c=${o%%=*}; o=${o#*=}; i=$(pget "$c" IMAGE)
+            retag "$i:latest" "${o%=*}" || bad="$bad $c"
+            retag "$i:previous" "${o#*=}" || bad="$bad $c"
+        done
     fi
+    for c in $fmv; do files_back "$(pget "$c" DIR)" || bad="$bad $c"; done
     for c in $bad; do set_state "$c" rollback_failed; r=rollback_failed; done
     rm -f "$S/pending" "$S/pending.boot"; sync
     die activate "$r"
 }
 
-# activate: apply every staged component, visionpilot first in each phase.
+# oldof <component>: "<latest id>=<previous id>" of an image before activate.
+oldof() { for o in $olds; do [ "${o%%=*}" != "$1" ] || echo "${o#*=}"; done; }
+
+# activate: apply every staged component, by kind (image, files, slot) and
+# inside a kind in the order of COMPONENTS, in each phase.
 # A: save the previous version and add the pending line. B: apply. C: record.
 # A failure in A, B or the records of C runs undo. pending did not exist before
 # (verify_pending), so every pending line is ours.
 cmd_activate() {
     list=
-    for c in visionpilot cr52; do [ ! -f "$S/$c/staged.env" ] || list="$list $c"; done
+    for k in image files slot; do
+        for c in $COMPONENTS; do
+            [ "$(pget "$c" KIND)" != "$k" ] || [ ! -f "$S/$c/staged.env" ] || list="$list $c"
+        done
+    done
     [ -n "$list" ] || die activate nothing_staged
-    e=$S/cr52/installed.env
-    case $list in *cr52*)
+    e=$S/$SL/installed.env
+    if [ -n "$SL" ] && [ -f "$S/$SL/staged.env" ]; then
         conf_load || die activate no_conf
         [ -f "$FW" ] || die activate no_firmware
         # Never write past the extent, even if the conf changed after the install.
-        [ "$(($(wc -c < "$S/cr52/staged.bin")))" -le $((SLOT_SECTORS * 4096)) ] || die activate too_large
+        [ "$(($(wc -c < "$S/$SL/staged.bin")))" -le $((SLOT_SECTORS * 4096)) ] || die activate too_large
         dev=$(slot_find "$(env_get "$e" sha256)" "$(env_get "$e" bytes)"); r=$?
-        case $r in 0) ;; 3) die activate slot_ambiguous ;; *) die activate slot_not_found ;; esac ;;
-    esac
-    old_latest=$(tagid "$VPIMG:latest"); old_prev=$(tagid "$VPIMG:previous")
-    vpb=0 wrote=0 fwc=0
+        case $r in 0) ;; 3) die activate slot_ambiguous ;; *) die activate slot_not_found ;; esac
+    fi
+    olds=
+    for c in $list; do
+        [ "$(pget "$c" KIND)" = image ] || continue
+        i=$(pget "$c" IMAGE); olds="$olds $c=$(tagid "$i:latest")=$(tagid "$i:previous")"
+    done
+    tb=0 wrote=0 fwc=0 fmv=
     rm -f "$S/last"
     cat "$BOOTID" > "$S/pending.boot" || undo state_write
     for c in $list; do
-        if [ "$c" = visionpilot ]; then
-            v=$(env_get "$S/visionpilot/installed.env" version)
-            env_put "$S/visionpilot/previous.env" "version=${v:-none}" state=ok "image=$old_latest"
-        else
-            p=$S/cr52/previous
+        v=$(env_get "$S/$c/installed.env" version)
+        case $(pget "$c" KIND) in
+        image)
+            o=$(oldof "$c")
+            env_put "$S/$c/previous.env" "version=${v:-none}" state=ok "image=${o%=*}" ;;
+        files)
+            env_put "$S/$c/previous.env" "version=${v:-none}" state=ok "tree=$(tree_hash "$(pget "$c" DIR)")" ;;
+        slot)
+            p=$S/$c/previous
             dd if="$dev" of="$p.bin" bs=4096 skip="$SLOT_SKIP" count="$SLOT_SECTORS" $DIRECT 2>/dev/null &&
                 [ "$(($(wc -c < "$p.bin")))" -eq $((SLOT_SECTORS * 4096)) ] &&
                 cp "$FW" "$p.elf" &&
                 env_put "$p.env" "version=$(env_get "$e" version)" state=ok "sha256=$(env_get "$e" sha256)" \
-                    "elf_sha256=$(sum "$p.elf")" "bytes=$(env_get "$e" bytes)"
-        fi && echo "$c update" >> "$S/pending" || undo state_write
+                    "elf_sha256=$(sum "$p.elf")" "bytes=$(env_get "$e" bytes)" ;;
+        esac && echo "$c update" >> "$S/pending" || undo state_write
     done
     sync
     for c in $list; do
-        if [ "$c" = visionpilot ]; then
-            vpb=1
-            { [ -z "$old_latest" ] || podman tag "$old_latest" "$VPIMG:previous"; } &&
-                podman tag "$(env_get "$S/visionpilot/staged.env" image)" "$VPIMG:latest" || undo state_write
-        else
-            full=$S/cr52/full.bin
+        case $(pget "$c" KIND) in
+        image)
+            tb=1; o=$(oldof "$c"); i=$(pget "$c" IMAGE)
+            { [ -z "${o%=*}" ] || podman tag "${o%=*}" "$i:previous"; } &&
+                podman tag "$(env_get "$S/$c/staged.env" image)" "$i:latest" || undo state_write ;;
+        files)
+            # Two atomic renames on one file system. undo, or restore after a
+            # power cut between them, puts <DIR>.previous back.
+            d=$(pget "$c" DIR)
+            rm -rf "$d.previous" && mv "$d" "$d.previous" || undo files_write
+            fmv="$fmv $c"
+            mv "$d.staged" "$d" && sync || undo files_write ;;
+        slot)
+            full=$S/$c/full.bin
             { dd if=/dev/zero bs=4096 count="$SLOT_SECTORS" 2>/dev/null | tr '\000' '\377' > "$full" &&
-                dd if="$S/cr52/staged.bin" of="$full" conv=notrunc 2>/dev/null; } || undo state_write
+                dd if="$S/$c/staged.bin" of="$full" conv=notrunc 2>/dev/null; } || undo state_write
             wrote=1
             slot_write "$dev" "$full" || undo write_mismatch
             fwc=1
-            cp "$S/cr52/staged.elf" "$FW" && sync || undo firmware_write
-        fi
+            cp "$S/$c/staged.elf" "$FW" && sync || undo firmware_write ;;
+        esac
     done
     # Write every record first, then move them in: a full disk fails before any move.
     # ponytail: a failed rename after an earlier one leaves that installed.env new.
@@ -456,14 +629,14 @@ cmd_activate() {
     mv "$S/last.tmp" "$S/last" || undo state_write
     sync
     # Cleanup never fails the command.
-    rm -f "$S/cr52/full.bin"
+    rm -f "$S/$SL/full.bin"
     for c in $list; do discard_staged "$c"; done
-    [ "$vpb" = 0 ] || [ -z "$old_prev" ] || drop_image "$old_prev"
+    for o in $olds; do [ -z "${o##*=}" ] || drop_image "${o##*=}"; done
     begin activate
 }
 
 cmd_status() {
-    for c in cr52 visionpilot; do
+    for c in $COMPONENTS; do
         e=$S/$c/installed.env
         v=$(env_get "$e" version); st=$(env_get "$e" state)
         p=$(sed -n "s/^$c //p" "$S/pending" 2>/dev/null | head -n 1)
@@ -473,7 +646,13 @@ cmd_status() {
         *) [ "$st" = rollback_failed ] || [ ! -f "$S/$c/staged.env" ] || st=staged ;;
         esac
         extra=
-        [ "$c" != cr52 ] || [ ! -f "$e" ] || extra=" slot=$(slot_check)"
+        if [ -f "$e" ]; then
+            case $(pget "$c" KIND) in
+            image) ;;
+            files) extra=" files=$(files_check "$c")" ;;
+            slot) extra=" slot=$(slot_check)" ;;
+            esac
+        fi
         echo "X5H_OTA_STATUS component=$c version=${v:-none} state=${st:-ok}$extra"
     done
 }
@@ -485,8 +664,11 @@ init) [ $# -eq 2 ] || die init usage ;;
 activate | status | rollback | verify) [ $# -eq 1 ] || die "$cmd" usage ;;
 *) die usage usage ;;
 esac
+profile_load || die "$cmd" no_profile
 if [ "$cmd" = install ]; then
-    case $2 in visionpilot | cr52) ;; *) die install bad_component ;; esac
+    ok=
+    for c in $COMPONENTS; do [ "$c" != "$2" ] || ok=1; done
+    [ -n "$ok" ] || die install bad_component
 fi
 { exec 9> "$LOCK" && flock -w 600 9; } || die "$cmd" lock
 case $cmd in
