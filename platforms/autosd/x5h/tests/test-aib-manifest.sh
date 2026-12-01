@@ -116,6 +116,10 @@ grep -A1 -F "source_path: ../components/demo/x5h-dashboard.container" "$aib" \
     | grep -qF "path: /etc/containers/systemd/x5h-dashboard.container" || fail dashboard_unit_not_installed
 grep -A1 -F "source_path: ../config/ota-profile/demo/dashboard.conf" "$aib" \
     | grep -qF "path: /etc/x5h-ota/profile/dashboard.conf" || fail dashboard_profile_not_installed
+grep -A1 -F "source_path: ../components/demo/x5h-clips.container" "$aib" \
+    | grep -qF "path: /etc/containers/systemd/x5h-clips.container" || fail clips_unit_not_installed
+grep -A1 -F "source_path: ../config/ota-profile/demo/clips.conf" "$aib" \
+    | grep -qF "path: /etc/x5h-ota/profile/clips.conf" || fail clips_profile_not_installed
 
 for c in camera bridge; do
     grep -A1 -F "source_path: ../config/ota-profile/demo/$c.conf" "$aib" \

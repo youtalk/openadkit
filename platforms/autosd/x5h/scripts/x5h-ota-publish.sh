@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the OTA artifacts on the desktop and push them (or save them as OCI
 # archive files). Usage:
-#   x5h-ota-publish.sh <visionpilot|camera|bridge|dashboard> <version> <base-image-ref>
+#   x5h-ota-publish.sh <visionpilot|camera|bridge|dashboard|clips> <version> <base-image-ref>
 #   x5h-ota-publish.sh cr52 <version> <actuation_x5h.elf>
 #   x5h-ota-publish.sh score <version> <score-x5h-aarch64.tar>
 # Env: X5H_OTA_REGISTRY (default ghcr.io/youtalk), X5H_OTA_ARCHIVE (file: save, no push).
@@ -21,6 +21,7 @@ case $component in
   camera) pkg=x5h-camera kind=image ;;
   bridge) pkg=x5h-demo-bridge kind=image ;;
   dashboard) pkg=x5h-dashboard kind=image ;;
+  clips) pkg=x5h-clips kind=image ;;
   cr52) pkg=x5h-cr52-si kind=elf ;;
   score) pkg=x5h-score kind=tar ;;
   *) die usage ;;

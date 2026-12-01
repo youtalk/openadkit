@@ -8,7 +8,7 @@
 # systemd does not know x5h-demo-bridge.service, run the generator into
 # /run/systemd/system and reload, exactly as x5h-mrm-demo.sh recovers.
 #
-# Markers: X5H_DEMO_UP units=<n> | X5H_DEMO_UP_WARN reason=<dashboard unit> | X5H_DEMO_UP_FAIL reason=<unit|quadlet>
+# Markers: X5H_DEMO_UP units=<n> | X5H_DEMO_UP_WARN reason=<extra unit> | X5H_DEMO_UP_FAIL reason=<unit|quadlet>
 set -uo pipefail
 SYSTEMCTL="${SYSTEMCTL:-systemctl}"
 QUADLET="${QUADLET:-/usr/libexec/podman/quadlet}"
@@ -40,7 +40,9 @@ for u in $UNITS; do
     is_active "$u" || { echo "X5H_DEMO_UP_FAIL reason=$u"; exit 1; }
     n=$((n + 1))
 done
-# The dashboard page is extra: it is not counted, and it never fails the demo.
-{ "$SYSTEMCTL" start x5h-dashboard.service && is_active x5h-dashboard.service; } \
-    || echo "X5H_DEMO_UP_WARN reason=x5h-dashboard.service"
+# The clip player and the dashboard page are extra: they are not counted, and
+# they never fail the demo. The player is idle while the source is carla.
+for u in x5h-clips.service x5h-dashboard.service; do
+    { "$SYSTEMCTL" start "$u" && is_active "$u"; } || echo "X5H_DEMO_UP_WARN reason=$u"
+done
 echo "X5H_DEMO_UP units=$n"

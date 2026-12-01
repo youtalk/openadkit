@@ -1,0 +1,26 @@
+[Unit]
+Description=X5H CES 2027 demo clip player (Act 3)
+ConditionKernelCommandLine=x5h.role=demo
+
+[Install]
+WantedBy=multi-user.target
+
+[Container]
+Network=host
+ContainerName=x5h-clips
+Image=localhost/x5h-clips:latest
+# See the Pull=never note in awf-oak-autoware.container.
+Pull=never
+EnvironmentFile=/etc/containers/systemd/x5h-source.env
+Environment=ROS_DOMAIN_ID=1 RMW_IMPLEMENTATION=rmw_cyclonedds_cpp CYCLONEDDS_URI=file:///etc/x5h/cyclonedds.xml
+Volume=/etc/containers/systemd/cyclonedds-x5h-demo.xml:/etc/x5h/cyclonedds.xml:ro,z
+Volume=/var/lib/containers/act3/clips:/clips:ro
+Volume=/var/lib/containers/act3/pl:/pl
+Volume=/run/x5h-clips:/run/x5h-clips
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8071/
+HealthInterval=5s
+
+[Service]
+ExecStartPre=/usr/bin/mkdir -p /run/x5h-clips /var/lib/containers/act3/clips /var/lib/containers/act3/pl
+Restart=on-failure
+RestartSec=5

@@ -69,7 +69,7 @@ exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=source_label' vp_source
 pushed && fail vp_source_pushed
 out=$(SRC_LABEL='<no value>' run bash "$s" visionpilot v1 localhost/x5h-visionpilot:cacr) || fail "no_value_refused out=$out"
 
-for c in camera:x5h-camera bridge:x5h-demo-bridge dashboard:x5h-dashboard; do
+for c in camera:x5h-camera bridge:x5h-demo-bridge dashboard:x5h-dashboard clips:x5h-clips; do
   out=$(run bash "$s" "${c%%:*}" v1 localhost/x:y) || fail "${c%%:*}_failed out=$out"
   exact "$out" "X5H_OTA_PUBLISHED component=${c%%:*} version=v1 ref=ghcr.io/youtalk/${c##*:}@sha256:$b64" "${c%%:*}_published"
   grep -q -- "--label x5h.ota.component=${c%%:*}" "$LOG" || fail "${c%%:*}_label"

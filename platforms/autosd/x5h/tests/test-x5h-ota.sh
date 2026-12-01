@@ -910,6 +910,19 @@ mkdir -p "$T/containers.after.1"; echo 'true D healthy' > "$T/containers.after.1
 LM_STATE=active run activate; has 'X5H_OTA_PASS activate' dashboard_profile
 [ "$(restarts x5h-dashboard.service)" = 1 ] || fail "dashboard_restart $(sys)"
 
+# clips_profile: the real clips.conf of the demo profile drives a units campaign.
+CLD="ghcr.io/youtalk/x5h-clips@sha256:$D64"
+reset_case
+mkimg OLD arm64 x5h.ota.component=clips org.opencontainers.image.version=v0
+echo OLD > "$T/podman/tags/localhost_x5h-clips_latest"
+mkimg K arm64 x5h.ota.component=clips org.opencontainers.image.version=v1; ref "$CLD" K
+run install clips "$CLD"; has 'X5H_OTA_PASS install' clips_install
+mkdir -p "$T/containers.after.1"; echo 'true K healthy' > "$T/containers.after.1/x5h-clips"
+LM_STATE=active run activate; has 'X5H_OTA_PASS activate' clips_profile
+hasnt X5H_OTA_REBOOT_REQUIRED clips_reboot
+[ "$(restarts x5h-clips.service)" = 1 ] || fail "clips_restart $(sys)"
+! sys | grep -qx 'stop score-lm.service' || fail "clips_lm $(sys)"
+
 # Only a units component is pending, so an inactive launch manager needs no reboot.
 reset_case; webup units_lm_inactive; ctr containers.after.1 'true W healthy'
 LM_STATE=inactive run activate; units_ok units_lm_inactive
@@ -1172,7 +1185,7 @@ reset_case; stage_bridge; bridge_ctrs containers.after.1 B; bridge_ctrs containe
 mkdir -p "$T/containers.sleep.2"; echo 'false B' > "$T/containers.sleep.2/x5h-demo-hb"
 TIMEOUT=20 LM_STATE=active run activate; bad activate verify_failed bridge_restart_loop
 
-# all_six: every component staged, one reboot, six lines of status in profile order.
+# all_six: every component staged, one reboot, seven lines of status in profile order.
 reset_case; base; run init "$T/p0.bin"
 mkcr52 C "$T/fix/p1.bin" "$T/fix/elf1.elf" v1; ref "$CD" C; run install cr52 "$CD"; has 'X5H_OTA_PASS install' all_six_cr52
 vpup all_six_vp
@@ -1182,14 +1195,16 @@ ref "$SD" S; mkdir -p "$T/score/etc"; run install score "$SD"; has 'X5H_OTA_PASS
 stage_bridge
 mkimg D arm64 x5h.ota.component=dashboard org.opencontainers.image.version=v1; ref "$DD" D; run install dashboard "$DD"
 has 'X5H_OTA_PASS install' all_six_dashboard
+mkimg K2 arm64 x5h.ota.component=clips org.opencontainers.image.version=v1; ref "$CLD" K2; run install clips "$CLD"
+has 'X5H_OTA_PASS install' all_six_clips
 LM_STATE=active run activate
 has X5H_OTA_REBOOT_REQUIRED all_six_reboot; has 'X5H_OTA_PASS activate' all_six_activate
-ctr_ x5h-image-republish 'true K'; ctr_ x5h-dashboard 'true D healthy'; bridge_ctrs podman/containers B
+ctr_ x5h-image-republish 'true K'; ctr_ x5h-dashboard 'true D healthy'; ctr_ x5h-clips 'true K2 healthy'; bridge_ctrs podman/containers B
 hb 41 42; vpj journal.boot ready; newboot; TIMEOUT=20 LM_STATE=active run verify
 has 'X5H_OTA_PASS verify' all_six_verify
 run status
 [ "$(printf '%s\n' "$out" | grep '^X5H_OTA_STATUS' | grep -v component=fs | sed 's/.*component=\([a-z0-9]*\).*state=\([a-z_]*\).*/\1 \2/' | tr '\n' ,)" = \
-'cr52 ok,visionpilot ok,camera ok,score ok,bridge ok,dashboard ok,' ] || fail "all_six_status $out"
+'cr52 ok,visionpilot ok,camera ok,score ok,bridge ok,dashboard ok,clips ok,' ] || fail "all_six_status $out"
 
 # mixed_rb: cr52, visionpilot, score and dashboard, each with a previous
 # version. The ready line never shows, so verify rolls all four back over a
@@ -1220,5 +1235,6 @@ X5H_OTA_STATUS component=visionpilot version=none state=rolled_back
 X5H_OTA_STATUS component=camera version=none state=ok
 X5H_OTA_STATUS component=score version=none state=rolled_back files=match
 X5H_OTA_STATUS component=bridge version=none state=ok
-X5H_OTA_STATUS component=dashboard version=none state=rolled_back" ] || fail "mixed_rb_status $out"
+X5H_OTA_STATUS component=dashboard version=none state=rolled_back
+X5H_OTA_STATUS component=clips version=none state=ok" ] || fail "mixed_rb_status $out"
 exit 0 # the outer run prints TEST_PASS
