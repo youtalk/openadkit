@@ -58,3 +58,4 @@ enable cr52-remoteproc.service
 enable x5h-demo.service
 enable x5h-ota-verify.service
 enable chronyd.service
+enable x5h-source-reset.path

@@ -234,6 +234,12 @@ content:
       path: /usr/sbin/x5h-demo-up.sh
     - source_path: ../config/x5h-demo.service
       path: /etc/systemd/system/x5h-demo.service
+    - source_path: ../scripts/x5h-source
+      path: /usr/sbin/x5h-source
+    - source_path: ../config/x5h-source-reset.path
+      path: /etc/systemd/system/x5h-source-reset.path
+    - source_path: ../config/x5h-source-reset.service
+      path: /etc/systemd/system/x5h-source-reset.service
     # --- demo role: S-CORE launch manager runs the driving function --------
     # The camera and VisionPilot containers start from these exec scripts
     # under the launch manager; there is no Quadlet for either.
@@ -555,6 +561,8 @@ content:
     - path: /usr/sbin/x5h-score-camera
       mode: "0755"
     - path: /usr/sbin/x5h-score-vp
+      mode: "0755"
+    - path: /usr/sbin/x5h-source
       mode: "0755"
     - path: /usr/sbin/x5h-ota
       mode: "0755"

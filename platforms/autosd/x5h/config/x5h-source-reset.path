@@ -1,0 +1,9 @@
+[Unit]
+Description=X5H demo source reset trigger
+ConditionKernelCommandLine=x5h.role=demo
+
+[Path]
+PathExists=/run/x5h-clips/reset
+
+[Install]
+WantedBy=multi-user.target

@@ -136,4 +136,10 @@ for f in vision_pilot.clips.conf H_openlane.yaml x5h-source.env; do
 done
 [ "$(cat "$here/../components/demo/x5h-source.env" 2>/dev/null)" = X5H_SOURCE=carla ] || fail source_file_not_carla
 
+# x5h-source and its reset trigger: script, both units, and the preset line.
+for p in scripts/x5h-source:/usr/sbin/x5h-source config/x5h-source-reset.path:/etc/systemd/system/x5h-source-reset.path config/x5h-source-reset.service:/etc/systemd/system/x5h-source-reset.service; do
+    grep -A1 -F "source_path: ../${p%%:*}" "$aib" | grep -qF "path: ${p#*:}" || fail "source_cmd_not_installed=${p%%:*}"
+done
+grep -qx 'enable x5h-source-reset.path' "$here/../config/80-x5h.preset" || fail source_path_unit_not_enabled
+
 echo "TEST_PASS $name"

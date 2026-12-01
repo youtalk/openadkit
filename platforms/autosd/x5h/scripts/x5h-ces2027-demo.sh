@@ -7,6 +7,7 @@
 #                                         the stack up, the board restart, and
 #                                         the reset to run once CARLA is up
 #   x5h-ces2027-demo.sh fault kill|slow|lm [--at <epoch-s>]   inject a fault
+#   x5h-ces2027-demo.sh source carla|clips   switch the demo input source
 #   x5h-ces2027-demo.sh reset            stop the launch manager, clear the SI
 #                                         latch, start the launch manager
 # Markers: X5H_CES_DEMO_READY sha=<sha> spawn=<idx> units=6 hb=<seq>
@@ -104,5 +105,10 @@ case "$cmd" in
     # Stop first, so a si_fault forked during the stop cannot latch after the clear.
     $SSH "$BOARD" 'systemctl stop score-lm.service && systemctl kill -s USR2 x5h-si-link.service && systemctl start score-lm.service' || fail reset
     echo "X5H_CES_DEMO_RESET" ;;
+  source)
+    case "${2:-}" in carla|clips) ;; *) fail usage ;; esac
+    out=$($SSH "$BOARD" "x5h-source set $2") || true
+    grep -qF "X5H_SOURCE source=$2" <<<"$out" || fail source_failed
+    echo "X5H_CES_DEMO_SOURCE source=$2" ;;
   *) fail usage ;;
 esac

@@ -134,4 +134,22 @@ grep -qF 'systemctl stop score-lm.service && systemctl kill -s USR2 x5h-si-link.
 out=$(COMPOSE_FILE=/c/docker-compose.yaml bash "$s" run) || fail "run_failed $out"
 exact "$(tail -n 1 <<<"$out")" "$s reset" run_last_line
 
+# source: the ssh fake prints the board marker, so the script must pass it on.
+: > "$LOG"
+cat > "$tmp/ssh-src" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$LOG"
+case "$*" in *"set clips"*) echo "${SRC_OUT:-X5H_SOURCE source=clips}" ;; esac
+EOF
+chmod +x "$tmp/ssh-src"
+out=$(SSH="$tmp/ssh-src" bash "$s" source clips) || fail "source_failed $out"
+exact "$out" 'X5H_CES_DEMO_SOURCE source=clips' source_line
+grep -qF "x5h-source set clips" "$LOG" || fail source_cmd
+rc=0; out=$(SRC_OUT=X5H_SOURCE_FAIL\ reason=clips_unit SSH="$tmp/ssh-src" bash "$s" source clips) || rc=$?
+exact "$out" 'X5H_CES_DEMO_FAIL reason=source_failed' source_fail_reason
+[ "$rc" -ne 0 ] || fail source_fail_exit_zero
+: > "$LOG"; rc=0; out=$(SSH="$tmp/ssh-src" bash "$s" source video) || rc=$?
+exact "$out" 'X5H_CES_DEMO_FAIL reason=usage' source_usage
+[ ! -s "$LOG" ] || fail source_usage_ssh_called
+
 echo "TEST_PASS $name"

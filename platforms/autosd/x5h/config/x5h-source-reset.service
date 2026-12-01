@@ -1,0 +1,7 @@
+[Unit]
+Description=X5H demo booth reset for a source change
+ConditionKernelCommandLine=x5h.role=demo
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/x5h-source reset

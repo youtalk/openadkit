@@ -1,0 +1,39 @@
+#!/bin/sh
+# Board command: choose the demo input source.
+#   x5h-source                show the source
+#   x5h-source set carla|clips  write it, restart x5h-clips, run the booth reset
+#   x5h-source reset          run the booth reset (the path unit calls this)
+# Markers: X5H_SOURCE source=<s> | X5H_SOURCE_RESET
+#        | X5H_SOURCE_FAIL reason=usage|write|clips_unit|reset
+# Test variables: X5H_SOURCE_FILE, X5H_SOURCE_TRIGGER, SYSTEMCTL.
+F="${X5H_SOURCE_FILE:-/etc/containers/systemd/x5h-source.env}"
+T="${X5H_SOURCE_TRIGGER:-/run/x5h-clips/reset}"
+SC="${SYSTEMCTL:-systemctl}"
+fail() { echo "X5H_SOURCE_FAIL reason=$1"; exit 1; }
+# Same read rule as x5h-score-vp: only the exact word clips means clips.
+current() {
+    v=$(sed -n 's/^X5H_SOURCE=//p' "$F" 2>/dev/null | head -n 1)
+    [ "$v" = clips ] && echo clips || echo carla
+}
+write() {
+    echo "X5H_SOURCE=$1" > "$F.tmp" && mv "$F.tmp" "$F" || { rm -f "$F.tmp"; fail write; }
+}
+# Stop first, so a fault forked during the stop cannot latch after the clear.
+do_reset() {
+    $SC stop score-lm.service && $SC kill -s USR2 x5h-si-link.service \
+        && $SC start score-lm.service || fail reset
+}
+case "${1:-}" in
+  "") echo "X5H_SOURCE source=$(current)" ;;
+  set)
+    case "${2:-}" in carla|clips) ;; *) fail usage ;; esac
+    old=$(current)
+    write "$2"
+    ok=0
+    $SC restart x5h-clips.service && [ "$($SC is-active x5h-clips.service)" = active ] && ok=1
+    if [ "$2" = clips ] && [ "$ok" = 0 ]; then write "$old"; fail clips_unit; fi
+    do_reset
+    echo "X5H_SOURCE source=$2" ;;
+  reset) rm -f "$T"; do_reset; echo X5H_SOURCE_RESET ;;
+  *) fail usage ;;
+esac
