@@ -11,7 +11,8 @@
 #   x5h-ces2027-demo.sh reset            stop the launch manager, clear the SI
 #                                         latch, start the launch manager
 # Markers: X5H_CES_DEMO_READY sha=<sha> spawn=<idx> units=6 hb=<seq>
-#        | X5H_CES_DEMO_FAULT route=<r> at=<epoch.ns> | X5H_CES_DEMO_FAIL reason=<slug>
+#        | X5H_CES_DEMO_FAULT route=<r> at=<epoch.ns> | X5H_CES_DEMO_SOURCE source=<s>
+#        | X5H_CES_DEMO_FAIL reason=<slug>
 #
 # Compose (components/demo/docker-compose.yaml) owns starting carla-server and
 # bridge: this script does not shell out to `docker` to start its own

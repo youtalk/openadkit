@@ -205,7 +205,7 @@ For each component that `pending` names, the check needs these conditions:
 - `cr52`: the journal of `x5h-si-link.service` in this boot shows two `hb seq=` lines with a rising number, and `slot=match` holds. The hook does not read `fault=`.
 - `visionpilot`: the journal of this boot shows the backend ready line `[MergedBackend] Ready` after the start, and `localhost/x5h-visionpilot:latest` is the installed image.
 - `dashboard`: `x5h-dashboard.service` is active, and the container `x5h-dashboard` runs `localhost/x5h-dashboard:latest` with the health state `healthy`. The hook restarts only this unit. The launch manager keeps running, and the vehicle does not stop.
-- `clips`: `x5h-clips.service` is active, and the container `x5h-clips` runs `localhost/x5h-clips:latest` with the health state `healthy`. The hook restarts only this unit. A clip that plays stops for some seconds. The launch manager keeps running, and the vehicle does not stop.
+- `clips`: `x5h-clips.service` is active, and the container `x5h-clips` runs `localhost/x5h-clips:latest` with the health state `healthy`. The hook restarts only this unit. The launch manager keeps running. With the source `clips`, the restart of the player stops the frames for some seconds. The Safety Island then stops the clip, and the clip plays again by itself. With the source `carla`, the player is idle, and nothing stops. The update changes the player only. It does not change the clip videos in `/var/lib/containers/act3/clips` or the saved playlist in `/var/lib/containers/act3/pl`, because the entry script keeps an existing playlist.
 - `camera`: `localhost/x5h-image-republish:latest` is the installed image, and the container `x5h-image-republish` runs it. The launch manager starts the container, so the hook restarts the launch manager (see Start groups above).
 - `score`: `files=match` holds, and `score-lm.service` and `score-datarouter.service` are active. The journal of this boot shows the ready line `[MergedBackend] Ready` after the start. On the restart path, the hook restarts `score-datarouter.service` first and then the launch manager.
 - `bridge`: the three units are active. The containers `x5h-demo-bridge`, `x5h-demo-restamp` and `x5h-demo-hb` run `localhost/x5h-demo-bridge:latest` in 5 looks in sequence. The hook restarts the three units with one command. The launch manager keeps running.
@@ -270,7 +270,7 @@ If `activate` fails before or during the change, with any reason of the table ab
 
 If the put-back itself fails, the reason is `rollback_failed`, and the component shows `rollback_failed`.
 
-A campaign is atomic. If the check of one component fails, the hook rolls back every component of the campaign. So a failed check of `dashboard` also rolls back the other components. If the campaign has a component of the group `lm`, the launch manager then restarts once more, and the vehicle stops again. For this reason, give `dashboard` a campaign of its own.
+A campaign is atomic. If the check of one component fails, the hook rolls back every component of the campaign. So a failed check of `dashboard` also rolls back the other components. If the campaign has a component of the group `lm`, the launch manager then restarts once more, and the vehicle stops again. For this reason, give `dashboard` a campaign of its own. Give `clips` a campaign of its own for the same reason, because its restart can stop the clip.
 
 The first install of a component that has no image on the board yet has no previous version. If its check fails, the rollback has no image to put back. The result is then `rollback_failed` for every component of the campaign. For this reason, the first campaign of such a component holds only that component. Install `dashboard` for the first time before any other new component.
 
@@ -335,5 +335,6 @@ A person takes over. The hook has removed `pending`, so the next boot runs no ch
 - For `bridge`, run `podman tag <image-id> localhost/x5h-demo-bridge:latest` with the image that works. Then run `systemctl restart x5h-demo-bridge.service x5h-demo-restamp.service x5h-demo-hb.service`.
 - For `dashboard`, run `podman tag <image-id> localhost/x5h-dashboard:latest` with the image that works. Then run `systemctl restart x5h-dashboard.service`.
 - For `clips`, run `podman tag <image-id> localhost/x5h-clips:latest` with the image that works. Then run `systemctl restart x5h-clips.service`.
+- If `x5h-clips.service` does not start, look at `/etc/containers/systemd/x5h-source.env`. The unit `x5h-clips.container` reads it as its environment file, and it does not start without it. `x5h-score-vp` still starts VisionPilot with the CARLA configuration. Put back the one line `X5H_SOURCE=carla`.
 
 The state stays `rollback_failed` until the next successful `activate`. After a failed campaign, the replaced image has no name. `podman image prune` removes it.
