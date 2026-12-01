@@ -904,11 +904,11 @@ LM_STATE=active run activate; webfail units_inactive verify_failed rolled_back
 reset_case; webup stable STABLE=3; ctr containers.after.1 'true W starting'; ctr containers.sleep.1 'true W healthy'
 TIMEOUT=10 LM_STATE=active run activate; units_ok stable
 [ "$(grep -c '^container inspect' "$T/podman.log")" -ge 4 ] || fail "stable_looks $(cat "$T/podman.log")"
-# good, bad, good: the bad look resets the count.
+# good, bad, good, good: the bad look resets the count to 0, so it ends at 2 of 3.
 reset_case; webup stable_broken STABLE=3
-ctr containers.after.1 'true W healthy'; ctr containers.sleep.1 'true W unhealthy'; ctr containers.sleep.2 'true W healthy'
+ctr containers.after.1 'true W healthy'; ctr containers.sleep.1 'true W unhealthy'; ctr containers.sleep.2 'true W healthy'; ctr containers.sleep.3 'true W healthy'
 ctr containers.after.2 'true OLD healthy'
-TIMEOUT=4 LM_STATE=active run activate; webfail stable_broken verify_failed rolled_back
+TIMEOUT=6 LM_STATE=active run activate; webfail stable_broken verify_failed rolled_back
 
 # mixed <case> <web line>: visionpilot and web staged, the launch manager
 # active, ready lines after both starts, the old web image after restart 2.

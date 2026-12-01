@@ -331,9 +331,10 @@ check() {
     for cu in $(pget "$2" UNITS); do
         [ "$(systemctl is-active "$cu" 2>/dev/null)" = active ] || return 1
     done
-    # A container with no health state prints an empty third field.
+    # A container with no health state prints an empty third field. The if
+    # guards podman 5, where State.Health is nil and the plain field fails.
     for ct in $(pget "$2" CONTAINERS); do
-        podman container inspect -f '{{.State.Running}} {{.Image}} {{.State.Health.Status}}' "$ct" 2>/dev/null |
+        podman container inspect -f '{{.State.Running}} {{.Image}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$ct" 2>/dev/null |
             { read -r cn cm ch; [ "$cn $cm" = "true $ci" ] && { [ "$hl" != 1 ] || [ "$ch" = healthy ]; }; } ||
             return 1
     done
