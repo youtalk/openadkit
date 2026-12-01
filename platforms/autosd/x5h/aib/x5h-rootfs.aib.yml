@@ -272,6 +272,10 @@ content:
       path: /etc/x5h-ota/profile/visionpilot.conf
     - source_path: ../config/ota-profile/demo/score.conf
       path: /etc/x5h-ota/profile/score.conf
+    - source_path: ../config/ota-profile/demo/camera.conf
+      path: /etc/x5h-ota/profile/camera.conf
+    - source_path: ../config/ota-profile/demo/bridge.conf
+      path: /etc/x5h-ota/profile/bridge.conf
     - source_path: ../config/ota-profile/demo/dashboard.conf
       path: /etc/x5h-ota/profile/dashboard.conf
     # Gate D5's instrument (see README.md, "CES 2027 demo role"): its default
@@ -386,8 +390,6 @@ content:
       path: /etc/containers/systemd/awf-oak-x5h.env
     - source_path: ../components/bridge/bridge-config.yaml
       path: /etc/containers/systemd/bridge-config.yaml
-    - source_path: ../components/demo/bridge-demo.yaml
-      path: /etc/containers/systemd/bridge-demo.yaml
     # EVERY mounted asset lands FLAT in /etc/containers/systemd/<basename>,
     # whatever subdirectory the repository keeps it in: launch/, nodes/ and
     # scenario/ group these files for human readers and have no meaning on
@@ -414,8 +416,6 @@ content:
       path: /etc/containers/systemd/vision_pilot.conf
     - source_path: ../components/demo/vision_pilot_ros2.conf
       path: /etc/containers/systemd/vision_pilot_ros2.conf
-    - source_path: ../components/nodes/vp_heartbeat.py
-      path: /etc/containers/systemd/vp_heartbeat.py
     - source_path: ../components/demo/x5h-demo-bridge.container
       path: /etc/containers/systemd/x5h-demo-bridge.container
     - source_path: ../components/demo/x5h-demo-hb.container

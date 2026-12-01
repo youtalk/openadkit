@@ -25,13 +25,11 @@ ContainerName=x5h-demo-restamp
 # saving in the abstract. It is a saving on the board, which already holds the
 # bridge image for x5h-demo-bridge and x5h-demo-hb and has room for one of the
 # two, not both. Board 2 could not start this unit at all until this changed.
-Image=${BRIDGE_IMAGE}
+Image=localhost/x5h-demo-bridge:latest
 # See the Pull=never note in awf-oak-autoware.container.
 Pull=never
 EnvironmentFile=/etc/containers/systemd/awf-oak-x5h.env
 Volume=/etc/containers/systemd/cyclonedds-x5h-demo.xml:/autoware/cyclonedds.xml:ro,z
-# `Z` (private label): this unit is the only one that mounts this file.
-Volume=/etc/containers/systemd/control_restamp.py:/autoware/nodes/control_restamp.py:ro,Z
 # No `bash -lc` wrapper: /ros_entrypoint.sh sources both the ROS and the
 # Autoware overlays before `exec "$@"`, and both are needed for
 # autoware_control_msgs. See awf-oak-relay.container for the verification
@@ -48,7 +46,7 @@ Volume=/etc/containers/systemd/control_restamp.py:/autoware/nodes/control_restam
 Exec=python3 /autoware/nodes/control_restamp.py
 
 [Service]
-# NOT redundant with the [Container] copy above -- see x5h-demo-bridge.container.
+# Kept for parity, like the [Service] copy in x5h-demo-bridge.container.
 EnvironmentFile=/etc/containers/systemd/awf-oak-x5h.env
 # Restart=on-failure is a deviation from run.yml's `restart: "no"`, recorded
 # as such in awf-oak-x5h.env. StartLimitIntervalSec is what makes it safe:

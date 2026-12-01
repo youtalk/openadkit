@@ -32,8 +32,8 @@ WantedBy=multi-user.target
 # reachable on tsn5 for the same reason.
 Network=host
 ContainerName=x5h-demo-bridge
-Image=${BRIDGE_IMAGE}
-# Pull=never. BRIDGE_IMAGE is a localhost/* reference, which podman reads
+Image=localhost/x5h-demo-bridge:latest
+# Pull=never. The image is a localhost/* reference, which podman reads
 # as a registry literally named `localhost`, NOT as "use the local store
 # only". While the image is present the local store answers first and the
 # mistake is invisible; when it is ABSENT podman retries https://localhost/v2/
@@ -44,8 +44,6 @@ Image=${BRIDGE_IMAGE}
 Pull=never
 EnvironmentFile=/etc/containers/systemd/awf-oak-x5h.env
 Volume=/etc/containers/systemd/cyclonedds-x5h-demo.xml:/autoware/cyclonedds.xml:ro,z
-# `Z` (private label): this unit is the only one that mounts the topic map.
-Volume=/etc/containers/systemd/bridge-demo.yaml:/autoware/bridge-config.yaml:ro,Z
 # No Exec=: the image entrypoint runs domain_bridge directly. Ours is the
 # APPEND-shaped entrypoint of the three in this set -- it runs the bridge
 # and treats any command it is given as a REPLACEMENT (see
@@ -61,13 +59,12 @@ Volume=/etc/containers/systemd/bridge-demo.yaml:/autoware/bridge-config.yaml:ro,
 # multi-gigabyte base on a store with ~6.3 GB free.
 
 [Service]
-# NOT redundant with the [Container] copy above. Quadlet renames
+# Kept for parity with the awf-oak-*.container units. Quadlet renames
 # [Container] to [X-Container], which systemd ignores, so only THIS copy
-# reaches systemd -- and systemd is what expands ${...} in the generated
-# ExecStart. Without it Image=${BRIDGE_IMAGE} expands to the empty string
-# and podman exits with "repository name must have at least one component".
-# Verify by parsing the generated [Service] section, not by grepping the
-# file for the key.
+# reaches systemd, and systemd is what expands ${...} in the generated
+# ExecStart. Image= here is a literal name, so no key of this unit needs it
+# now. It keeps a later ${...} key working. The [Container] copy above is the
+# one that passes the file to the container.
 EnvironmentFile=/etc/containers/systemd/awf-oak-x5h.env
 # Restart=on-failure is a deviation from run.yml's `restart: "no"`, recorded
 # as such in awf-oak-x5h.env. StartLimitIntervalSec is what makes it safe:
