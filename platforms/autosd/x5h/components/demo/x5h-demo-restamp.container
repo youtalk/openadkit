@@ -46,7 +46,7 @@ Volume=/etc/containers/systemd/cyclonedds-x5h-demo.xml:/autoware/cyclonedds.xml:
 Exec=python3 /autoware/nodes/control_restamp.py
 
 [Service]
-# NOT redundant with the [Container] copy above -- see x5h-demo-bridge.container.
+# Kept for parity, like the [Service] copy in x5h-demo-bridge.container.
 EnvironmentFile=/etc/containers/systemd/awf-oak-x5h.env
 # Restart=on-failure is a deviation from run.yml's `restart: "no"`, recorded
 # as such in awf-oak-x5h.env. StartLimitIntervalSec is what makes it safe:

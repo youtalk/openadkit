@@ -59,13 +59,12 @@ Volume=/etc/containers/systemd/cyclonedds-x5h-demo.xml:/autoware/cyclonedds.xml:
 # multi-gigabyte base on a store with ~6.3 GB free.
 
 [Service]
-# NOT redundant with the [Container] copy above. Quadlet renames
+# Kept for parity with the awf-oak-*.container units. Quadlet renames
 # [Container] to [X-Container], which systemd ignores, so only THIS copy
-# reaches systemd -- and systemd is what expands ${...} in the generated
-# ExecStart. Without it Image=localhost/x5h-demo-bridge:latest expands to the empty string
-# and podman exits with "repository name must have at least one component".
-# Verify by parsing the generated [Service] section, not by grepping the
-# file for the key.
+# reaches systemd, and systemd is what expands ${...} in the generated
+# ExecStart. Image= here is a literal name, so no key of this unit needs it
+# now. It keeps a later ${...} key working. The [Container] copy above is the
+# one that passes the file to the container.
 EnvironmentFile=/etc/containers/systemd/awf-oak-x5h.env
 # Restart=on-failure is a deviation from run.yml's `restart: "no"`, recorded
 # as such in awf-oak-x5h.env. StartLimitIntervalSec is what makes it safe:

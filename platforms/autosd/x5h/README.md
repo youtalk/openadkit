@@ -1079,6 +1079,8 @@ The three units `x5h-demo-bridge`, `x5h-demo-restamp` and `x5h-demo-hb` run the 
 podman build -f components/demo/demo-bridge-x5h.containerfile -t localhost/x5h-demo-bridge:latest components
 ```
 
+This direct build to `:latest` is for the first baseline only. After the baseline, publish each new image with `scripts/x5h-ota-publish.sh bridge <version> <base-image-ref>` and install it with `x5h-ota install bridge <source>` and `x5h-ota activate` (see [ota.md](ota.md)). The hook owns the tag `latest`. Do not move it outside the hook. The only exception is the manual recovery at `rollback_failed` in ota.md.
+
 ### S-CORE launch manager
 
 `score-lm.service` runs the Eclipse S-CORE launch manager (LM). The LM starts and supervises the Open AD Kit containers. CI builds its binaries into `score-x5h-aarch64.tar` with `score/build-score.sh`. `stage-board.sh` unpacks the tar to `/usr/local/score` and refuses to continue without it.
@@ -1135,7 +1137,7 @@ After `fault lm`, no container process survives. `podman ps` still lists `x5h-vp
 
 ### The six markers
 
-- `X5H_DEMO_UP units=<n>`: `x5h-demo-up.sh` at boot. All six units started (or `X5H_DEMO_UP_FAIL reason=<unit|quadlet>`).
+- `X5H_DEMO_UP units=<n>`: `x5h-demo-up.sh` at boot. All six units started (or `X5H_DEMO_UP_FAIL reason=<unit|quadlet>`). If the dashboard unit did not start, it also prints `X5H_DEMO_UP_WARN reason=<unit>`. The dashboard never fails the demo.
 - `RPMSG_LISTEN_PASS n=<n> gaps=<n>`: `rpmsg-ping -l` on the board. The CR52 heartbeat arrived on `rpmsg-si` with consecutive sequence numbers.
 - `VP_NPU_PASS frames=<n> wall_avg_ms=<ms> wall_max_ms=<ms>`: `vp-npu-gate.sh`, gate D5.
 - `SI_STOP_PASS`: `si_stop_gate.py` on the companion host (the `si-gate` compose service, gate D6). The CR52-authored stop was seen on domain 1 within the latency budget.
