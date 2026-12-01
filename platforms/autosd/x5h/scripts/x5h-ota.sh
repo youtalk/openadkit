@@ -516,6 +516,8 @@ settle() {
 # boot the old versions still pass every condition, so it changes nothing.
 cmd_verify() {
     if [ ! -e "$S/pending" ]; then echo 'X5H_OTA_PASS verify'; exit 0; fi
+    # LM_AT_BOOT=no: a reboot never starts the launch manager, so restart and judge in any boot.
+    if [ "$(hget LM_AT_BOOT)" = no ]; then begin verify; fi
     if [ -s "$S/pending.boot" ] && [ "$(cat "$S/pending.boot")" = "$(cat "$BOOTID" 2>/dev/null)" ]; then
         echo X5H_OTA_REBOOT_REQUIRED; die verify reboot_required
     fi

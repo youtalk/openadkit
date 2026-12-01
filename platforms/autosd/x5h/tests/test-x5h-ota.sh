@@ -1325,14 +1325,29 @@ run activate
 run status; has 'X5H_OTA_STATUS component=score version=none state=rolled_back files=match' twin_score_bad_status
 
 # twin_verify (review focus 3): pending from the reboot path of the demo profile, then a new boot on EC2.
-unset PROFILE; reset_case
-mkimg OLD arm64 x5h.ota.component=visionpilot org.opencontainers.image.version=v0
-echo OLD > "$T/podman/tags/localhost_x5h-visionpilot_latest"; vpimg; ref "$VD" A
-run install visionpilot "$VD"; run activate; has X5H_OTA_REBOOT_REQUIRED twin_verify_setup
+twinpend() {
+    unset PROFILE; reset_case
+    mkimg OLD arm64 x5h.ota.component=visionpilot org.opencontainers.image.version=v0
+    echo OLD > "$T/podman/tags/localhost_x5h-visionpilot_latest"; vpimg; ref "$VD" A
+    run install visionpilot "$VD"; run activate; has X5H_OTA_REBOOT_REQUIRED "$1_setup"
+}
+twinpend twin_verify
 newboot; twinapp; echo active > "$T/lm.after.1"; echo "$READY" > "$T/journal.after.1"
-run verify; bad verify verify_failed twin_verify
+run verify; has 'X5H_OTA_PASS verify' twin_verify; [ "$rc" = 0 ] || fail "twin_verify rc=$rc"
 ! grep -q '^reboot' "$T/systemctl.log" || fail twin_verify_reboot
 grep -qx 'start score-lm.service' "$T/systemctl.log" || fail twin_verify_start
-run status; has 'X5H_OTA_STATUS component=visionpilot version=none state=rolled_back' twin_verify_status
+[ ! -e "$(ST pending)" ] || fail twin_verify_pending
+run status; has 'X5H_OTA_STATUS component=visionpilot version=v1 state=ok' twin_verify_status
+
+# twin_verify_same_boot: the pending of this boot (a killed activate) is judged too, and a bad update rolls back.
+twinpend twin_verify_same_boot
+twinapp; echo active > "$T/lm.after.1"; echo active > "$T/lm.after.2"; echo "$READY" > "$T/journal.after.2"
+run verify; [ "$out" = 'X5H_OTA_FAIL verify reason=verify_failed' ] || fail "twin_verify_same_boot out=$out"
+[ "$rc" = 1 ] || fail "twin_verify_same_boot rc=$rc"
+! grep -q '^reboot' "$T/systemctl.log" || fail twin_verify_same_boot_reboot
+[ "$(starts)" = 2 ] || fail "twin_verify_same_boot_starts $(starts)"
+[ "$(cat "$T/podman/tags/localhost_x5h-visionpilot_latest")" = OLD ] || fail twin_verify_same_boot_latest
+[ ! -e "$(ST pending)" ] || fail twin_verify_same_boot_pending
+run status; has 'X5H_OTA_STATUS component=visionpilot version=none state=rolled_back' twin_verify_same_boot_status
 unset PROFILE
 exit 0 # the outer run prints TEST_PASS

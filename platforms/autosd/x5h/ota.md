@@ -26,7 +26,7 @@ The directory holds the file `host.conf` and one file `<component>.conf` for eac
 |---|---|
 | `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot camera score bridge dashboard clips` |
 | `LM_UNIT` | The launch manager unit, `score-lm.service` in the demo profile |
-| `LM_AT_BOOT` | `yes` or `no`. An empty value means `yes`. With `no`, a reboot does not start `LM_UNIT`, so the hook never takes the reboot path for a component of the group `lm`. Any other value makes the hook fail with `no_profile` |
+| `LM_AT_BOOT` | `yes` or `no`. An empty value means `yes`. With `no`, a reboot does not start `LM_UNIT`, so the hook never takes the reboot path for a component of the group `lm`. Any other value makes the hook fail with `no_profile`. With `no`, `verify` restarts the launch manager and judges the pending components in the same call, in any boot, so the host never needs a reboot |
 | `SI_LINK_UNIT` | The unit that gets the `USR2` signal at a restart of the launch manager, `x5h-si-link.service` in the demo profile. Its journal also holds the CR52 heartbeat. An empty value means that the host has no Safety Island link. Then the restart sends no signal |
 
 Each component file has these keys:
