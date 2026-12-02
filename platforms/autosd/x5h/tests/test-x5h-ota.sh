@@ -723,6 +723,29 @@ LM_STATE=active run activate
 has 'X5H_OTA_PASS activate' a_since_next
 grep -q -- '--since @1001 ' "$T/journalctl.log" || fail "a_since_next_1001 $(cat "$T/journalctl.log")"
 ! grep -q -- '--since @1000 ' "$T/journalctl.log" || fail "a_since_next_1000 $(cat "$T/journalctl.log")"
+rm -f "$T/bin/date"
+
+# The old process flushes its buffered ready line when the launch manager
+# stops (R12). The clock moves to 1005 during the stop: the since is 1006.
+reset_case; vpup a_since_stop; vpj journal.boot; vpj journal.after.1; vpj journal.after.1 ready
+echo 1000 > "$T/now"
+cat > "$T/bin/date" <<'EOF2'
+#!/bin/sh
+if [ "$*" = +%s ]; then cat "$T/now"; exit 0; fi
+exec /bin/date "$@"
+EOF2
+mv "$T/bin/systemctl" "$T/bin/systemctl.real"
+cat > "$T/bin/systemctl" <<'EOF2'
+#!/bin/sh
+[ "$*" != 'stop score-lm.service' ] || echo 1005 > "$T/now"
+exec "$T/bin/systemctl.real" "$@"
+EOF2
+chmod +x "$T/bin/date" "$T/bin/systemctl"
+LM_STATE=active run activate
+has 'X5H_OTA_PASS activate' a_since_stop
+grep -q -- '--since @1006 ' "$T/journalctl.log" || fail "a_since_stop_1006 $(cat "$T/journalctl.log")"
+! grep -q -- '--since @1001 ' "$T/journalctl.log" || fail "a_since_stop_1001 $(cat "$T/journalctl.log")"
+rm -f "$T/bin/date" "$T/bin/systemctl"; mv "$T/bin/systemctl.real" "$T/bin/systemctl"
 
 vpj journal.after.2 ready; LM_STATE=active run rollback
 has 'X5H_OTA_PASS rollback' r_after_ok; hasnt X5H_OTA_REBOOT_REQUIRED r_after_ok_reboot

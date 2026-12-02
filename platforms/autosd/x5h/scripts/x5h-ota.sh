@@ -339,6 +339,9 @@ start_kind() {
 lm_restart() {
     lm=$(hget LM_UNIT); si=$(hget SI_LINK_UNIT)
     systemctl stop "$lm"
+    # The old process has exited and flushed its buffered output when stop
+    # returns. Only lines after this second count (begin passes since on).
+    since=$(($(date +%s) + 1))
     [ -z "$si" ] || systemctl kill -s USR2 "$si"
     systemctl start "$lm"
 }
