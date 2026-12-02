@@ -514,6 +514,7 @@ settle() {
 
 # verify: judge pending at a boot after the one that wrote it. In that same
 # boot the old versions still pass every condition, so it changes nothing.
+# With LM_AT_BOOT=no, verify restarts and judges in any boot.
 cmd_verify() {
     if [ ! -e "$S/pending" ]; then echo 'X5H_OTA_PASS verify'; exit 0; fi
     # LM_AT_BOOT=no: a reboot never starts the launch manager, so restart and judge in any boot.

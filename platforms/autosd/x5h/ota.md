@@ -26,7 +26,7 @@ The directory holds the file `host.conf` and one file `<component>.conf` for eac
 |---|---|
 | `COMPONENTS` | The components of the host, separated by spaces, in the order of `status`. The demo profile has `cr52 visionpilot camera score bridge dashboard clips` |
 | `LM_UNIT` | The launch manager unit, `score-lm.service` in the demo profile |
-| `LM_AT_BOOT` | `yes` or `no`. An empty value means `yes`. With `no`, a reboot does not start `LM_UNIT`, so the hook never takes the reboot path for a component of the group `lm`. Any other value makes the hook fail with `no_profile`. With `no`, `verify` restarts the launch manager and judges the pending components in the same call, in any boot, so the host never needs a reboot |
+| `LM_AT_BOOT` | `yes` or `no`. An empty value means `yes`. With `no`, a reboot does not start `LM_UNIT`. Then `verify` restarts the launch manager and judges in any boot, and the hook never takes the reboot path for the group `lm`. Any other value makes the hook fail with `no_profile` |
 | `SI_LINK_UNIT` | The unit that gets the `USR2` signal at a restart of the launch manager, `x5h-si-link.service` in the demo profile. Its journal also holds the CR52 heartbeat. An empty value means that the host has no Safety Island link. Then the restart sends no signal |
 
 Each component file has these keys:
@@ -168,7 +168,7 @@ Every command takes a lock, and it waits up to 600 s for it. If it cannot get th
 | `activate` | `nothing_staged`, `lm_down` (`LM_AT_BOOT` is `no`, a component of the group `lm` is staged, and `LM_UNIT` is not active), `no_conf`, `no_firmware`, `too_large` (the staged payload no longer fits the extent), `slot_not_found`, `slot_ambiguous`, `write_mismatch`, `firmware_write` |
 | `activate` of a `files` component | also `files_write`: a rename failed |
 | `activate`, `verify` | `verify_failed`, `rollback_failed` |
-| `verify` | `reboot_required`: `verify` ran in the same boot as the change. It changed nothing |
+| `verify` | `reboot_required`: `verify` ran in the same boot as the change. It changed nothing. Not on a host with `LM_AT_BOOT=no` (see the key table) |
 | `rollback` | `rollback_failed`, `nothing_to_roll_back` |
 
 The reason `state_write` means that the hook could not write its state, for example because the disk is full.
@@ -217,7 +217,7 @@ The hook looks up to 61 times, 2 s apart, which is about 120 s. It counts looks,
 
 The checks need no camera frames. So they also pass with the simulator off.
 
-`verify` judges a change only at a boot after the boot that applied it. In that first boot, the old versions still meet every condition: the old CR52 firmware still sends heartbeats, and the old ready line is already in the journal. So in the same boot, `verify` prints `X5H_OTA_REBOOT_REQUIRED` and `X5H_OTA_FAIL verify reason=reboot_required`, and it changes nothing. The agent never runs `verify` itself.
+`verify` judges a change only at a boot after the boot that applied it. In that first boot, the old versions still meet every condition: the old CR52 firmware still sends heartbeats, and the old ready line is already in the journal. So in the same boot, `verify` prints `X5H_OTA_REBOOT_REQUIRED` and `X5H_OTA_FAIL verify reason=reboot_required`, and it changes nothing. The exception is a host with `LM_AT_BOOT=no` (see the key table): there, `verify` judges in any boot. The agent never runs `verify` itself.
 
 ## The agent flow
 
@@ -345,6 +345,8 @@ A person takes over. The hook has removed `pending`, so the next boot runs no ch
 - For `bridge`, run `podman tag <image-id> localhost/x5h-demo-bridge:latest` with the image that works. Then run `systemctl restart x5h-demo-bridge.service x5h-demo-restamp.service x5h-demo-hb.service`.
 - For `dashboard`, run `podman tag <image-id> localhost/x5h-dashboard:latest` with the image that works. Then run `systemctl restart x5h-dashboard.service`.
 - For `clips`, run `podman tag <image-id> localhost/x5h-clips:latest` with the image that works. Then run `systemctl restart x5h-clips.service`.
+- On the twin VM, for `bridge`, run `podman tag <image-id> localhost/x5h-demo-bridge:latest` with the image that works. Then run `systemctl restart twin-demo-bridge.service twin-demo-restamp.service twin-demo-hb.service`.
+- On twin EC2, for `visionpilot`, run `podman tag <image-id> localhost/x5h-visionpilot:latest`. For `camera`, run `podman tag <image-id> localhost/x5h-image-republish:latest`. Use the image that works. For `score`, rename the tree that works to `/usr/local/score`. Then run `systemctl stop score-lm.service` and `systemctl start score-lm.service`. Send no `USR2`, because the twin has no Safety Island link.
 - If `x5h-clips.service` does not start, look at `/etc/containers/systemd/x5h-source.env`. The unit `x5h-clips.container` reads it as its environment file, and it does not start without it. `x5h-score-vp` still starts VisionPilot with the CARLA configuration. Put back the one line `X5H_SOURCE=carla`.
 
 The state stays `rollback_failed` until the next successful `activate`. After a failed campaign, the replaced image has no name. `podman image prune` removes it.
@@ -355,7 +357,7 @@ One hook and one contract serve the board and the two hosts of the digital twin.
 
 | Host | Profile directory | Components | Architecture | Boot check unit |
 |---|---|---|---|---|
-| EC2 (the CARLA host) | `twin-app` | `visionpilot`, `camera`, `score` | x86_64 | none |
+| EC2 (the CARLA host) | `twin-app` | `visionpilot`, `camera`, `score` | amd64 (x86_64) | none |
 | Corellium VM | `twin-bridge` | `bridge` | arm64 | `twin-ota-verify.service` |
 
 On both hosts, the hook is `/usr/local/sbin/x5h-ota` and the profile is in `/etc/x5h-ota/profile`. The boot check unit is in the repository `tier4/ces2027-demo`, in `digital-twin/vm/`. EC2 has none, because its launch manager does not start at boot.
@@ -367,13 +369,14 @@ The twin profiles differ from the demo profile in these points:
 - The twin has no Safety Island signal, so `SI_LINK_UNIT` is empty.
 - The units and containers have the names `twin-demo-bridge`, `twin-demo-restamp` and `twin-demo-hb` on the VM.
 - `LM_AT_BOOT` is `no` on EC2.
+- On EC2, the journal tag is `twin-vp`, the camera container is `twin-image-republish`, and `etc/twin/launch_manager_config.bin` is in `REQUIRED_FILES`.
 
-No twin host prints `X5H_OTA_REBOOT_REQUIRED`. EC2 has no `reboot` component and `LM_AT_BOOT=no`. The VM has only the group `units`.
+`activate` and `rollback` never print `X5H_OTA_REBOOT_REQUIRED` on a twin host, and `verify` on EC2 never prints it. EC2 has no `reboot` component and `LM_AT_BOOT=no`. The VM has only the group `units`. On the VM, `verify` in the same boot as an interrupted `activate` prints it, as on the board. Then reboot the VM, and `twin-ota-verify.service` judges the update.
 
 On EC2, `activate` of a staged component of the group `lm` fails with `X5H_OTA_FAIL activate reason=lm_down` while `score-lm.service` is not active. The hook changes nothing, and the staged state stays. Start the twin, and run `activate` again.
 
-If EC2 stops during a campaign, `status` shows `verifying` or `rolling_back`. Every command except `status` and `verify` then fails with `verify_pending`. Start the twin, and check that the VPN interface `tap0` is up. Then run `x5h-ota verify`. It restarts the launch manager and judges the pending components in the same call. Running `twin-demo.sh reset` first also works.
+If EC2 stops, or an `activate` is cut by a dropped ssh session or a killed agent, `status` shows `verifying` or `rolling_back`. Every command except `status` and `verify` then fails with `verify_pending`. Start the twin, and check that the VPN interface `tap0` is up. Run `twin-demo.sh reset`, and then run `x5h-ota verify`. It restarts the launch manager and judges the pending components in the same call, in any boot.
 
-The twin artifacts are OCI archive files that the twin hosts make. No twin host has a registry credential, so the agent gives the hook a file as the `<source>`. The VM disk has 16 GB and cannot grow. Keep the number of stored images low.
+The twin artifacts are OCI archive files that the twin hosts make. No twin host has a registry credential, so the agent gives the hook a file as the `<source>`. The VM disk has 16 GB and cannot grow. After a passed install, remove the archive and run `podman rmi localhost/x5h-twin-<component>:<version>`. That removes only the name that the archive gave, because the hook tags hold the same image. Without it, the hook never removes an old version, because every artifact keeps that name.
 
 The hook does not update the twin Safety Island, the twin exec scripts in `/usr/local/sbin` or the unit files.
