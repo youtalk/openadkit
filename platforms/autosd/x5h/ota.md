@@ -375,7 +375,7 @@ The twin profiles differ from the demo profile in these points:
 
 On EC2, `activate` of a staged component of the group `lm` fails with `X5H_OTA_FAIL activate reason=lm_down` while `score-lm.service` is not active. The hook changes nothing, and the staged state stays. Start the twin, and run `activate` again.
 
-If EC2 stops, or an `activate` is cut by a dropped ssh session or a killed agent, `status` shows `verifying` or `rolling_back`. Every command except `status` and `verify` then fails with `verify_pending`. Start the twin, and check that the VPN interface `tap0` is up. Run `twin-demo.sh reset`, and then run `x5h-ota verify`. It restarts the launch manager and judges the pending components in the same call, in any boot.
+EC2 can stop. A dropped ssh session or a killed agent can also cut an `activate`. Then `status` shows `verifying` or `rolling_back`. Every command except `status` and `verify` then fails with `verify_pending`. Start the twin, and check that the VPN interface `tap0` is up. Run `twin-demo.sh reset`, and then run `x5h-ota verify`. It restarts the launch manager and judges the pending components in the same call, in any boot.
 
 The twin artifacts are OCI archive files that the twin hosts make. No twin host has a registry credential, so the agent gives the hook a file as the `<source>`. The VM disk has 16 GB and cannot grow. After a passed install, remove the archive and run `podman rmi localhost/x5h-twin-<component>:<version>`. That removes only the name that the archive gave, because the hook tags hold the same image. Without it, the hook never removes an old version, because every artifact keeps that name.
 
