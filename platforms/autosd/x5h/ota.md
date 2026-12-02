@@ -248,7 +248,7 @@ If the board does not come back in 90 s after a reboot, a person presses SW7. Th
 
 ### Activate with a restart
 
-In all cases that are not on the reboot path, there is no reboot. The hook does the steps of the restart path (see Start groups above). To restart the launch manager, the hook stops it, sends `USR2` to `x5h-si-link.service`, and starts it. This is the booth reset sequence. Then the hook judges the start, and only journal lines of this boot after the restart count.
+In all cases that are not on the reboot path, there is no reboot. The hook does the steps of the restart path (see Start groups above). To restart the launch manager, the hook stops it, sends `USR2` to `x5h-si-link.service`, and starts it. This is the booth reset sequence. Then the hook judges the start, and only journal lines of this boot after the restart count. A line that the old process logs in the same second as the restart does not count.
 
 If only components of the group `units` are pending, the hook does not restart the launch manager. Then the hook takes the restart path, also with the launch manager not active.
 

@@ -487,7 +487,10 @@ roll() {
 # leaves the check to verify at the next boot.
 begin() {
     if [ "$(start_kind $(comps))" = restart ]; then
-        since=$(date +%s); start_groups $(comps); settle "$1" "$since" # settle never returns
+        # journalctl --since takes whole seconds. A line that the old process
+        # logged in this second must not count. A new process logs its ready
+        # line seconds after the start.
+        since=$(($(date +%s) + 1)); start_groups $(comps); settle "$1" "$since" # settle never returns
     fi
     if [ "$failed" = 1 ]; then m="X5H_OTA_FAIL $1 reason=verify_failed"; else m="X5H_OTA_PASS $1"; fi
     if [ "$1" = verify ]; then echo "$m"; systemctl reboot; exit 1; fi

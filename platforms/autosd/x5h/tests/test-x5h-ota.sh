@@ -702,12 +702,27 @@ nopending a_restart_pass
 [ "$(cat "$(ST last)")" = visionpilot ] || fail a_restart_pass_last
 since=$(sed -n 's/.*--since @\([^ ]*\) .*/\1/p' "$T/journalctl.log" | head -n 1)
 case $since in '' | *[!0-9]*) fail "a_restart_since_nan since=$since" ;; esac
-[ "$since" -ge "$t0" ] && [ "$since" -le "$(head -n 1 "$T/start.at")" ] ||
+[ "$since" -ge $((t0 + 1)) ] && [ "$since" -le $(($(head -n 1 "$T/start.at") + 1)) ] ||
     fail "a_restart_since since=$since t0=$t0 start=$(cat "$T/start.at")"
 # -b: with a clock behind, lines of an earlier boot must not count (R32).
 grep -qxF -- "-b --since @$since -t x5h-vp -o cat" "$T/journalctl.log" ||
     fail "a_restart_since_boot $(cat "$T/journalctl.log")"
 run status; has 'X5H_OTA_STATUS component=visionpilot version=v1 state=ok' a_restart_pass_status
+
+# journalctl --since has whole seconds: the since is one second after the
+# second of the restart, so a ready line of the old process in that second
+# does not count (R10). The fake clock stands still at 1000.
+reset_case; vpup a_since_next; vpj journal.boot; vpj journal.after.1; vpj journal.after.1 ready
+cat > "$T/bin/date" <<'EOF2'
+#!/bin/sh
+if [ "$*" = +%s ]; then echo 1000; exit 0; fi
+exec /bin/date "$@"
+EOF2
+chmod +x "$T/bin/date"
+LM_STATE=active run activate
+has 'X5H_OTA_PASS activate' a_since_next
+grep -q -- '--since @1001 ' "$T/journalctl.log" || fail "a_since_next_1001 $(cat "$T/journalctl.log")"
+! grep -q -- '--since @1000 ' "$T/journalctl.log" || fail "a_since_next_1000 $(cat "$T/journalctl.log")"
 
 vpj journal.after.2 ready; LM_STATE=active run rollback
 has 'X5H_OTA_PASS rollback' r_after_ok; hasnt X5H_OTA_REBOOT_REQUIRED r_after_ok_reboot
