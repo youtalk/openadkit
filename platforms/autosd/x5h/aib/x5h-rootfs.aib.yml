@@ -234,6 +234,12 @@ content:
       path: /usr/sbin/x5h-demo-up.sh
     - source_path: ../config/x5h-demo.service
       path: /etc/systemd/system/x5h-demo.service
+    - source_path: ../scripts/x5h-source
+      path: /usr/sbin/x5h-source
+    - source_path: ../config/x5h-source-reset.path
+      path: /etc/systemd/system/x5h-source-reset.path
+    - source_path: ../config/x5h-source-reset.service
+      path: /etc/systemd/system/x5h-source-reset.service
     # --- demo role: S-CORE launch manager runs the driving function --------
     # The camera and VisionPilot containers start from these exec scripts
     # under the launch manager; there is no Quadlet for either.
@@ -274,6 +280,8 @@ content:
       path: /etc/x5h-ota/profile/bridge.conf
     - source_path: ../config/ota-profile/demo/dashboard.conf
       path: /etc/x5h-ota/profile/dashboard.conf
+    - source_path: ../config/ota-profile/demo/clips.conf
+      path: /etc/x5h-ota/profile/clips.conf
     # Gate D5's instrument (see README.md, "CES 2027 demo role"): its default
     # log source is the x5h-vp journal stream, so it only runs on the board and
     # has to ship in the image rather than be hand-copied on. The soak gate
@@ -404,10 +412,14 @@ content:
       path: /etc/containers/systemd/cyclonedds-x5h-demo.xml
     - source_path: ../components/cyclonedds-x5h.xml
       path: /etc/containers/systemd/cyclonedds-x5h.xml
+    - source_path: ../components/demo/H_openlane.yaml
+      path: /etc/containers/systemd/H_openlane.yaml
     - source_path: ../components/scenario/mrm-scenario.yaml
       path: /etc/containers/systemd/mrm-scenario.yaml
     - source_path: ../components/nodes/traj_relay.py
       path: /etc/containers/systemd/traj_relay.py
+    - source_path: ../components/demo/vision_pilot.clips.conf
+      path: /etc/containers/systemd/vision_pilot.clips.conf
     - source_path: ../components/demo/vision_pilot.conf
       path: /etc/containers/systemd/vision_pilot.conf
     - source_path: ../components/demo/vision_pilot_ros2.conf
@@ -418,8 +430,12 @@ content:
       path: /etc/containers/systemd/x5h-demo-hb.container
     - source_path: ../components/demo/x5h-dashboard.container
       path: /etc/containers/systemd/x5h-dashboard.container
+    - source_path: ../components/demo/x5h-clips.container
+      path: /etc/containers/systemd/x5h-clips.container
     - source_path: ../components/demo/x5h-demo-restamp.container
       path: /etc/containers/systemd/x5h-demo-restamp.container
+    - source_path: ../components/demo/x5h-source.env
+      path: /etc/containers/systemd/x5h-source.env
     # /var/lib/awf/scenario-sim{,/map} -- the scenario working directory
     # awf-oak-autoware and awf-oak-simulator mount, and the directory the
     # map is staged into -- are created at boot by systemd-tmpfiles rather
@@ -549,6 +565,8 @@ content:
     - path: /usr/sbin/x5h-score-camera
       mode: "0755"
     - path: /usr/sbin/x5h-score-vp
+      mode: "0755"
+    - path: /usr/sbin/x5h-source
       mode: "0755"
     - path: /usr/sbin/x5h-ota
       mode: "0755"

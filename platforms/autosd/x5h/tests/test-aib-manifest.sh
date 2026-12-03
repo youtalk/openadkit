@@ -116,6 +116,10 @@ grep -A1 -F "source_path: ../components/demo/x5h-dashboard.container" "$aib" \
     | grep -qF "path: /etc/containers/systemd/x5h-dashboard.container" || fail dashboard_unit_not_installed
 grep -A1 -F "source_path: ../config/ota-profile/demo/dashboard.conf" "$aib" \
     | grep -qF "path: /etc/x5h-ota/profile/dashboard.conf" || fail dashboard_profile_not_installed
+grep -A1 -F "source_path: ../components/demo/x5h-clips.container" "$aib" \
+    | grep -qF "path: /etc/containers/systemd/x5h-clips.container" || fail clips_unit_not_installed
+grep -A1 -F "source_path: ../config/ota-profile/demo/clips.conf" "$aib" \
+    | grep -qF "path: /etc/x5h-ota/profile/clips.conf" || fail clips_profile_not_installed
 
 for c in camera bridge; do
     grep -A1 -F "source_path: ../config/ota-profile/demo/$c.conf" "$aib" \
@@ -127,5 +131,19 @@ for u in bridge restamp hb; do
     grep -qx 'Image=localhost/x5h-demo-bridge:latest' "$f" || fail "bridge_unit_image_$u"
     ! grep -qE '^Volume=.*(vp_heartbeat\.py|control_restamp\.py|bridge-demo\.yaml)' "$f" || fail "bridge_unit_mount_$u"
 done
+
+# The source file of the demo role and the two files of the clip source ship
+# in the image. The image starts with the CARLA source.
+for f in vision_pilot.clips.conf H_openlane.yaml x5h-source.env; do
+    grep -A1 -F "source_path: ../components/demo/$f" "$aib" \
+        | grep -qF "path: /etc/containers/systemd/$f" || fail "clip_source_not_installed=$f"
+done
+[ "$(cat "$here/../components/demo/x5h-source.env" 2>/dev/null)" = X5H_SOURCE=carla ] || fail source_file_not_carla
+
+# x5h-source and its reset trigger: script, both units, and the preset line.
+for p in scripts/x5h-source:/usr/sbin/x5h-source config/x5h-source-reset.path:/etc/systemd/system/x5h-source-reset.path config/x5h-source-reset.service:/etc/systemd/system/x5h-source-reset.service; do
+    grep -A1 -F "source_path: ../${p%%:*}" "$aib" | grep -qF "path: ${p#*:}" || fail "source_cmd_not_installed=${p%%:*}"
+done
+grep -qx 'enable x5h-source-reset.path' "$here/../config/80-x5h.preset" || fail source_path_unit_not_enabled
 
 echo "TEST_PASS $name"

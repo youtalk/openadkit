@@ -1136,13 +1136,14 @@ After `fault lm`, no container process survives. `podman ps` still lists `x5h-vp
 
 `/run/score/vp.ready` stays after a VisionPilot kill until the next LM start. `score-lm.service` removes it in `ExecStartPre`. The LM tests the ready condition as soon as it starts VisionPilot, before `x5h-score-vp.sh` removes the file, so a leftover file ends `Startup` at once and alive supervision then fails. Because the file outlives a killed VisionPilot, `check` also needs a running VisionPilot process (`pgrep -x VisionPilot`) and a heartbeat with `fault=0`. After a fault, `check` reports a FAIL marker until `reset`. Run the steps in this order: fault, reset, check.
 
-### The six markers
+### The seven markers
 
-- `X5H_DEMO_UP units=<n>`: `x5h-demo-up.sh` at boot. All six units started (or `X5H_DEMO_UP_FAIL reason=<unit|quadlet>`). If the dashboard unit did not start, it also prints `X5H_DEMO_UP_WARN reason=<unit>`. The dashboard never fails the demo.
+- `X5H_DEMO_UP units=<n>`: `x5h-demo-up.sh` at boot. All six units started (or `X5H_DEMO_UP_FAIL reason=<unit|quadlet>`). If the clip player or the dashboard unit did not start, it also prints `X5H_DEMO_UP_WARN reason=<unit>`. These two units never fail the demo.
 - `RPMSG_LISTEN_PASS n=<n> gaps=<n>`: `rpmsg-ping -l` on the board. The CR52 heartbeat arrived on `rpmsg-si` with consecutive sequence numbers.
 - `VP_NPU_PASS frames=<n> wall_avg_ms=<ms> wall_max_ms=<ms>`: `vp-npu-gate.sh`, gate D5.
 - `SI_STOP_PASS`: `si_stop_gate.py` on the companion host (the `si-gate` compose service, gate D6). The CR52-authored stop was seen on domain 1 within the latency budget.
 - `X5H_CES_DEMO_READY sha=<sha> spawn=<idx> units=6 hb=<seq>`: `scripts/x5h-ces2027-demo.sh check`, on the companion host. Reads the package sha, the CARLA spawn index, and the heartbeat sequence together. It also needs `/run/score/vp.ready`, a running VisionPilot process, and `fault=0` in the heartbeat (the Safety Island is not latched). Otherwise it prints `X5H_CES_DEMO_FAIL reason=<slug>`.
+- `X5H_CES_DEMO_SOURCE source=<carla|clips>`: `scripts/x5h-ces2027-demo.sh source`, on the companion host. The board now runs with this demo source.
 - `DEMO_ROLE_PASS role=demo carveout=0x96650000 vdev=0x96400000 remoteproc=<state> dp=<status>`: `demo-role-smoke.sh`, gate D1a. The board booted the `demo` role on the derived cacr tree, with all four carveouts `cr52_1` lists present under the names remoteproc looks them up by. The kernel owns the display, and `dp=` is the status of `card0-DP-1` (see "DisplayPort backup display" below).
 
 ### The four CR52 carveouts
@@ -1161,6 +1162,10 @@ The three `vdev0*` names are load bearing. `rcar_gen5_rproc_prepare` registers e
 All four windows must sit inside the vendor CR52 MPU row `SHARE_CR_CA`, `0x8e600000` to `0x9e600000`, because the safety island firmware maps no other DRAM. The three new windows use the hole between `ldr@8e200000` and `cr52_ram0@96600000`, which the cacr tree leaves unreserved. `make-demo-dtb.sh` refuses a tree that reserves any part of them, a tree without `cr52_ram1@96650000` under phandle `0x10a`, and a tree that already has a `vdev0*` node.
 
 The firmware and the tree change in the same power cycle. Old firmware on this tree reads its resource table at `0x5da00000`, which is now NPU memory. New firmware on an older tree reads `0x96650000`, which that tree gives to the NPU. In both cases an NPU write can set `DRIVER_OK`, and the CR52 aborts on garbage.
+
+### Act 3 clip player image
+
+The Act 3 clip player is the container `localhost/x5h-clips:latest`. Build it from the `act3/` directory of tier4/ces2027-demo, on a machine that has the VisionPilot image: `podman build --platform linux/arm64 -f components/demo/clips-x5h.containerfile -t localhost/x5h-clips:latest <path to act3/>`. The base is `localhost/x5h-visionpilot:latest`. Pass `--build-arg BASE=<image>` to use another base. The build stops if the Autoware message packages are not version 1.13. Do not put this image in git or in CI, because it holds Renesas NDA material. To ship it, use `scripts/x5h-ota-publish.sh clips <version> <image>`.
 
 ### DisplayPort backup display
 

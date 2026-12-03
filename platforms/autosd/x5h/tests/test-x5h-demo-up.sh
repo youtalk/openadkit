@@ -29,8 +29,8 @@ chmod +x "$tmp/systemctl" "$tmp/quadlet"
 run() { LOG="$tmp/log" SYSTEMCTL="$tmp/systemctl" QUADLET="$tmp/quadlet" bash "$s"; }
 : > "$tmp/log"; out=$(KNOWN=1 run) || fail "good_failed $out"
 exact "$out" 'X5H_DEMO_UP units=6' pass_marker_with_dashboard
-[ "$(grep '^start' "$tmp/log" | tail -n 1)" = 'start x5h-dashboard.service' ] || fail dashboard_not_last
-order=$(grep '^start' "$tmp/log" | grep -v dashboard | tr '\n' ' ')
+[ "$(grep '^start' "$tmp/log" | tail -n 2 | tr '\n' ' ')" = 'start x5h-clips.service start x5h-dashboard.service ' ] || fail extras_not_last
+order=$(grep '^start' "$tmp/log" | grep -v 'dashboard\|clips' | tr '\n' ' ')
 [ "$order" = "start x5h-si-link.service start x5h-demo-bridge.service start x5h-demo-restamp.service start x5h-demo-hb.service start score-datarouter.service start score-lm.service " ] || fail "order=$order"
 grep -q '^quadlet' "$tmp/log" && fail regenerated_when_known
 : > "$tmp/log"; out=$(KNOWN=0 run) || fail "regen_failed $out"
@@ -53,5 +53,11 @@ X5H_DEMO_UP units=6' dashboard_warn
 : > "$tmp/log"; out=$(KNOWN=1 INACTIVE=x5h-dashboard.service run) || fail dashboard_inactive_fatal
 exact "$out" 'X5H_DEMO_UP_WARN reason=x5h-dashboard.service
 X5H_DEMO_UP units=6' dashboard_inactive_warn
+: > "$tmp/log"; out=$(KNOWN=1 FAILING=x5h-clips.service run) || fail clips_fatal
+exact "$out" 'X5H_DEMO_UP_WARN reason=x5h-clips.service
+X5H_DEMO_UP units=6' clips_warn
+: > "$tmp/log"; out=$(KNOWN=1 INACTIVE=x5h-clips.service run) || fail clips_inactive_fatal
+exact "$out" 'X5H_DEMO_UP_WARN reason=x5h-clips.service
+X5H_DEMO_UP units=6' clips_inactive_warn
 
 echo "TEST_PASS $name"
