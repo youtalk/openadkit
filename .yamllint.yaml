@@ -10,3 +10,7 @@ rules:
     check-keys: false # GitHub workflows use `on:` as a mapping key
   comments:
     min-spaces-from-content: 1
+
+# An OpenCV FileStorage file. Its first line, `%YAML:1.0`, is not valid YAML.
+ignore: |
+  platforms/autosd/x5h/components/demo/H_openlane.yaml
