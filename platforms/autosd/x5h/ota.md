@@ -360,7 +360,7 @@ One hook and one contract serve the board and the two hosts of the digital twin.
 | EC2 (the CARLA host) | `twin-app` | `visionpilot`, `camera`, `score` | amd64 (x86_64) | none |
 | Corellium VM | `twin-bridge` | `bridge` | arm64 | `twin-ota-verify.service` |
 
-On both hosts, the hook is `/usr/local/sbin/x5h-ota` and the profile is in `/etc/x5h-ota/profile`. The boot check unit is in the repository `tier4/ces2027-demo`, in `digital-twin/vm/`. EC2 has none, because its launch manager does not start at boot.
+On both hosts, the hook is `/usr/local/sbin/x5h-ota` and the profile is in `/etc/x5h-ota/profile`. The VM already has the boot check unit. Its unit file is part of the twin setup and is not in this repository. EC2 has none, because its launch manager does not start at boot.
 
 The twin profiles differ from the demo profile in these points:
 
