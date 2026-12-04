@@ -702,12 +702,50 @@ nopending a_restart_pass
 [ "$(cat "$(ST last)")" = visionpilot ] || fail a_restart_pass_last
 since=$(sed -n 's/.*--since @\([^ ]*\) .*/\1/p' "$T/journalctl.log" | head -n 1)
 case $since in '' | *[!0-9]*) fail "a_restart_since_nan since=$since" ;; esac
-[ "$since" -ge "$t0" ] && [ "$since" -le "$(head -n 1 "$T/start.at")" ] ||
+[ "$since" -ge $((t0 + 1)) ] && [ "$since" -le $(($(head -n 1 "$T/start.at") + 1)) ] ||
     fail "a_restart_since since=$since t0=$t0 start=$(cat "$T/start.at")"
 # -b: with a clock behind, lines of an earlier boot must not count (R32).
 grep -qxF -- "-b --since @$since -t x5h-vp -o cat" "$T/journalctl.log" ||
     fail "a_restart_since_boot $(cat "$T/journalctl.log")"
 run status; has 'X5H_OTA_STATUS component=visionpilot version=v1 state=ok' a_restart_pass_status
+
+# journalctl --since has whole seconds: the since is one second after the
+# second of the restart, so a ready line of the old process in that second
+# does not count (R10). The fake clock stands still at 1000.
+reset_case; vpup a_since_next; vpj journal.boot; vpj journal.after.1; vpj journal.after.1 ready
+cat > "$T/bin/date" <<'EOF2'
+#!/bin/sh
+if [ "$*" = +%s ]; then echo 1000; exit 0; fi
+exec /bin/date "$@"
+EOF2
+chmod +x "$T/bin/date"
+LM_STATE=active run activate
+has 'X5H_OTA_PASS activate' a_since_next
+grep -q -- '--since @1001 ' "$T/journalctl.log" || fail "a_since_next_1001 $(cat "$T/journalctl.log")"
+! grep -q -- '--since @1000 ' "$T/journalctl.log" || fail "a_since_next_1000 $(cat "$T/journalctl.log")"
+rm -f "$T/bin/date"
+
+# The old process flushes its buffered ready line when the launch manager
+# stops (R12). The clock moves to 1005 during the stop: the since is 1006.
+reset_case; vpup a_since_stop; vpj journal.boot; vpj journal.after.1; vpj journal.after.1 ready
+echo 1000 > "$T/now"
+cat > "$T/bin/date" <<'EOF2'
+#!/bin/sh
+if [ "$*" = +%s ]; then cat "$T/now"; exit 0; fi
+exec /bin/date "$@"
+EOF2
+mv "$T/bin/systemctl" "$T/bin/systemctl.real"
+cat > "$T/bin/systemctl" <<'EOF2'
+#!/bin/sh
+[ "$*" != 'stop score-lm.service' ] || echo 1005 > "$T/now"
+exec "$T/bin/systemctl.real" "$@"
+EOF2
+chmod +x "$T/bin/date" "$T/bin/systemctl"
+LM_STATE=active run activate
+has 'X5H_OTA_PASS activate' a_since_stop
+grep -q -- '--since @1006 ' "$T/journalctl.log" || fail "a_since_stop_1006 $(cat "$T/journalctl.log")"
+! grep -q -- '--since @1001 ' "$T/journalctl.log" || fail "a_since_stop_1001 $(cat "$T/journalctl.log")"
+rm -f "$T/bin/date" "$T/bin/systemctl"; mv "$T/bin/systemctl.real" "$T/bin/systemctl"
 
 vpj journal.after.2 ready; LM_STATE=active run rollback
 has 'X5H_OTA_PASS rollback' r_after_ok; hasnt X5H_OTA_REBOOT_REQUIRED r_after_ok_reboot
@@ -1251,4 +1289,121 @@ run activate
 [ "$(cat "$(ST pending)")" = 'score rollback' ] || fail score_bad_pending
 [ "$(starts)" = 1 ] || fail "score_bad_starts $(starts)"
 [ "$(cat "$T/score/etc/c.bin")" = old ] || fail score_bad_tree
+# ---- the twin application profile (plan 3) ----
+reset_case; echo LM_AT_BOOT=maybe >> "$T/profile/host.conf"
+run status; bad status no_profile lm_at_boot_bad
+
+READY='[MergedBackend] Ready — 3 inputs, 4 outputs'
+TV="ghcr.io/youtalk/x5h-twin-visionpilot@sha256:$D64"
+TS="ghcr.io/youtalk/x5h-twin-score@sha256:$D64"
+# twinapp: a copy of the real twin-app profile, with DIR of score in $T.
+twinapp() {
+    cp -r "$here/../config/ota-profile/twin-app" "$T/twin-app"
+    sed -i "s|^DIR=.*|DIR=$T/score|" "$T/twin-app/score.conf"
+    PROFILE=$T/twin-app
+}
+# twinvp <case>: :latest holds OLD, then stage the amd64 image A as v1.
+twinvp() {
+    mkimg OLD amd64 x5h.ota.component=visionpilot org.opencontainers.image.version=v0
+    echo OLD > "$T/podman/tags/localhost_x5h-visionpilot_latest"
+    mkimg A amd64 x5h.ota.component=visionpilot org.opencontainers.image.version=v1; ref "$TV" A
+    run install visionpilot "$TV"; has 'X5H_OTA_PASS install' "$1_install"
+}
+# mktwinscore <machine>: the score image S (amd64, v1) with the files of the twin score.conf.
+mktwinscore() {
+    s_=$T/podman/images/S/root/score
+    mkimg S amd64 x5h.ota.component=score org.opencontainers.image.version=v1
+    mkdir -p "$s_/bin" "$s_/lib" "$s_/etc/twin"
+    for f in launch_manager datarouter; do elf "$1" > "$s_/bin/$f"; done
+    echo so > "$s_/lib/libscore_vp.so"; echo cfg > "$s_/etc/twin/launch_manager_config.bin"
+}
+
+reset_case; twinapp; run status
+[ "$out" = 'X5H_OTA_STATUS component=visionpilot version=none state=ok
+X5H_OTA_STATUS component=camera version=none state=ok
+X5H_OTA_STATUS component=score version=none state=ok' ] || fail "twin_status out=$out"
+
+# A board artifact on EC2: the board digest and an arm64 image are refused.
+reset_case; twinapp; mkimg A arm64 x5h.ota.component=visionpilot org.opencontainers.image.version=v1; ref "$TV" A
+run install visionpilot "$TV"; bad install bad_arch twin_board_arch
+run install visionpilot "$VD"; bad install bad_source twin_board_repo
+
+reset_case; twinapp; twinvp twin_vp; echo active > "$T/lm.state"; echo "$READY" > "$T/journal.after.1"
+run activate; has 'X5H_OTA_PASS activate' twin_vp; hasnt X5H_OTA_REBOOT_REQUIRED twin_vp_reboot
+[ "$(grep -x -e 'stop score-lm.service' -e 'start score-lm.service' "$T/systemctl.log")" = \
+$'stop score-lm.service\nstart score-lm.service' ] || fail twin_vp_lm
+! grep -q '^kill' "$T/systemctl.log" || fail twin_vp_kill
+grep -q -- '-t twin-vp' "$T/journalctl.log" || fail twin_vp_tag
+# A rollback with the launch manager down starts it, with no reboot.
+echo inactive > "$T/lm.state"; echo active > "$T/lm.after.2"; echo "$READY" > "$T/journal.after.2"
+run rollback; has 'X5H_OTA_PASS rollback' twin_rollback; hasnt X5H_OTA_REBOOT_REQUIRED twin_rollback_reboot
+[ "$(cat "$T/podman/tags/localhost_x5h-visionpilot_latest")" = OLD ] || fail twin_rollback_latest
+
+# twin_lm_down (review focus 1)
+reset_case; twinapp; twinvp twin_lm_down; echo inactive > "$T/lm.state"
+run activate; bad activate lm_down twin_lm_down
+[ "$(cat "$T/podman/tags/localhost_x5h-visionpilot_latest")" = OLD ] || fail twin_lm_down_latest
+[ -f "$(ST visionpilot/staged.env)" ] && [ ! -e "$(ST pending)" ] || fail twin_lm_down_state
+! grep -q -e '^stop' -e '^start' "$T/systemctl.log" || fail twin_lm_down_lm
+run status; has 'X5H_OTA_STATUS component=visionpilot version=none state=staged' twin_lm_down_status
+echo active > "$T/lm.state"; echo "$READY" > "$T/journal.after.1"
+run activate; has 'X5H_OTA_PASS activate' twin_lm_down_then_up
+
+# twin_score_bad (review focus 2): the new launch manager fails, the old one starts in the same call.
+reset_case; twinapp; mktwinscore '\267\000'; ref "$TS" S
+run install score "$TS"; bad install bad_tree twin_score_arm64
+reset_case; twinapp; mktwinscore '\076\000'; ref "$TS" S; mkdir -p "$T/score/etc"; echo old > "$T/score/etc/c.bin"
+run install score "$TS"; has 'X5H_OTA_PASS install' twin_score_install
+echo active > "$T/lm.state"; echo failed > "$T/lm.after.1"; echo active > "$T/lm.after.2"; echo "$READY" > "$T/journal.after.2"
+run activate
+[ "$out" = 'X5H_OTA_FAIL activate reason=verify_failed' ] || fail "twin_score_bad out=$out"
+[ "$(starts)" = 2 ] || fail "twin_score_bad_starts $(starts)"
+[ "$(cat "$T/score/etc/c.bin")" = old ] || fail twin_score_bad_tree
+[ ! -e "$(ST pending)" ] || fail twin_score_bad_pending
+run status; has 'X5H_OTA_STATUS component=score version=none state=rolled_back files=match' twin_score_bad_status
+
+# twin_verify (review focus 3): pending from the reboot path of the demo profile, then a new boot on EC2.
+twinpend() {
+    unset PROFILE; reset_case
+    mkimg OLD arm64 x5h.ota.component=visionpilot org.opencontainers.image.version=v0
+    echo OLD > "$T/podman/tags/localhost_x5h-visionpilot_latest"; vpimg; ref "$VD" A
+    run install visionpilot "$VD"; run activate; has X5H_OTA_REBOOT_REQUIRED "$1_setup"
+}
+twinpend twin_verify
+newboot; twinapp; echo active > "$T/lm.after.1"; echo "$READY" > "$T/journal.after.1"
+run verify; has 'X5H_OTA_PASS verify' twin_verify; [ "$rc" = 0 ] || fail "twin_verify rc=$rc"
+! grep -q '^reboot' "$T/systemctl.log" || fail twin_verify_reboot
+grep -qx 'start score-lm.service' "$T/systemctl.log" || fail twin_verify_start
+[ ! -e "$(ST pending)" ] || fail twin_verify_pending
+run status; has 'X5H_OTA_STATUS component=visionpilot version=v1 state=ok' twin_verify_status
+
+# twin_verify_same_boot: the pending of this boot (a killed activate) is judged too, and a bad update rolls back.
+twinpend twin_verify_same_boot
+twinapp; echo active > "$T/lm.after.1"; echo active > "$T/lm.after.2"; echo "$READY" > "$T/journal.after.2"
+run verify; [ "$out" = 'X5H_OTA_FAIL verify reason=verify_failed' ] || fail "twin_verify_same_boot out=$out"
+[ "$rc" = 1 ] || fail "twin_verify_same_boot rc=$rc"
+! grep -q '^reboot' "$T/systemctl.log" || fail twin_verify_same_boot_reboot
+[ "$(starts)" = 2 ] || fail "twin_verify_same_boot_starts $(starts)"
+[ "$(cat "$T/podman/tags/localhost_x5h-visionpilot_latest")" = OLD ] || fail twin_verify_same_boot_latest
+[ ! -e "$(ST pending)" ] || fail twin_verify_same_boot_pending
+run status; has 'X5H_OTA_STATUS component=visionpilot version=none state=rolled_back' twin_verify_same_boot_status
+unset PROFILE
+
+# ---- the twin bridge profile (plan 3) ----
+twinbr() { cp -r "$here/../config/ota-profile/twin-bridge" "$T/twin-bridge"; PROFILE=$T/twin-bridge; }
+# twin_ctrs <dir> <image>: the three twin bridge containers, running <image>, in $T/<dir>.
+twin_ctrs() { mkdir -p "$T/$1"; for c in twin-demo-bridge twin-demo-restamp twin-demo-hb; do echo "true $2" > "$T/$1/$c"; done; }
+reset_case; twinbr; run status
+[ "$out" = 'X5H_OTA_STATUS component=bridge version=none state=ok' ] || fail "twin_bridge_status out=$out"
+run install cr52 "$CD"; bad install bad_component twin_bridge_cr52
+reset_case; twinbr; stage bridge x5h-twin-bridge x5h-demo-bridge OLD B
+twin_ctrs containers.after.1 B; twin_ctrs containers.after.2 OLD
+TIMEOUT=20 run activate; has 'X5H_OTA_PASS activate' twin_bridge; hasnt X5H_OTA_REBOOT_REQUIRED twin_bridge_reboot
+[ "$(sys | grep -cx 'restart twin-demo-bridge.service twin-demo-restamp.service twin-demo-hb.service')" = 1 ] || fail "twin_bridge_restart $(sys)"
+! grep -q score-lm "$T/systemctl.log" || fail twin_bridge_lm
+reset_case; twinbr; stage bridge x5h-twin-bridge x5h-demo-bridge OLD B
+twin_ctrs containers.after.1 B; twin_ctrs containers.after.2 OLD
+mkdir -p "$T/containers.sleep.2"; echo 'false B' > "$T/containers.sleep.2/twin-demo-hb"
+TIMEOUT=20 run activate; bad activate verify_failed twin_bridge_loop
+unset PROFILE
 exit 0 # the outer run prints TEST_PASS

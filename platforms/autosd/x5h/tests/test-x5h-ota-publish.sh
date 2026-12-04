@@ -153,4 +153,25 @@ for v in 'v1 x' 'v1;reboot' "$(printf 'v1\nstate=ok')" '' "$(printf 'a%.0s' $(se
   exact "$out" "X5H_OTA_PUBLISH_FAIL reason=bad_version" "bad_version[$v]"
   grep -q '^build' "$LOG" && fail "bad_version_built[$v]"
 done
+P=$here/../config/ota-profile/twin-app; B=$here/../config/ota-profile/twin-bridge
+out=$(ARCH=amd64 X5H_OTA_PROFILE=$P run bash "$s" visionpilot v1 localhost/x:y) || fail "twin_vp rc out=$out"
+exact "$out" "X5H_OTA_PUBLISHED component=visionpilot version=v1 ref=ghcr.io/youtalk/x5h-twin-visionpilot@sha256:$b64" twin_vp
+grep -q -- '--platform linux/amd64' "$LOG" || fail twin_vp_platform
+out=$(ARCH=arm64 X5H_OTA_PROFILE=$P run bash "$s" visionpilot v1 localhost/x:y)
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=bad_arch' twin_vp_arm64
+out=$(X5H_OTA_PROFILE=$P run bash "$s" bridge v1 localhost/x:y)
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=no_profile' twin_no_file
+out=$(X5H_OTA_PROFILE=$P run bash "$s" ../x v1 localhost/x:y)
+exact "$out" 'X5H_OTA_PUBLISH_FAIL reason=usage' twin_bad_name
+out=$(ARCH=arm64 X5H_OTA_PROFILE=$B run bash "$s" bridge v1 localhost/x:y) || fail "twin_bridge rc out=$out"
+exact "$out" "X5H_OTA_PUBLISHED component=bridge version=v1 ref=ghcr.io/youtalk/x5h-twin-bridge@sha256:$b64" twin_bridge
+grep -q -- '--platform linux/arm64' "$LOG" || fail twin_bridge_platform
+out=$(ARCH=amd64 X5H_OTA_PROFILE=$P X5H_OTA_ARCHIVE=$T/a.oci run bash "$s" camera v2 localhost/x:y) || fail "twin_archive rc out=$out"
+exact "$out" "X5H_OTA_ARCHIVED component=camera version=v2 path=$T/a.oci" twin_archive
+grep -q 'localhost/x5h-twin-camera:v2' "$LOG" || fail twin_archive_name
+mk .; tar -C "$T/tar" -cf "$T/ok.tar" score
+out=$(ARCH=amd64 X5H_OTA_PROFILE=$P run bash "$s" score v1 "$T/ok.tar") || fail "twin_score rc out=$out"
+exact "$out" "X5H_OTA_PUBLISHED component=score version=v1 ref=ghcr.io/youtalk/x5h-twin-score@sha256:$b64" twin_score
+grep -q -- '--platform linux/amd64' "$LOG" || fail twin_score_platform
+n=$(ls -d "$T"/ctx.* | wc -l); [ "$(cat "$T/ctx.$((n-1))/Containerfile")" = $'FROM scratch\nCOPY score /score/' ] || fail twin_score_cf
 echo "TEST_PASS $name"

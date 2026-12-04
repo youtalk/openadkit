@@ -31,6 +31,7 @@ pget() { env_get "$PROFILE/$1.conf" "$2"; }
 profile_load() {
     COMPONENTS=$(hget COMPONENTS) SL=
     [ -n "$COMPONENTS" ] || return 1
+    case $(hget LM_AT_BOOT) in '' | yes | no) ;; *) return 1 ;; esac
     for c in $COMPONENTS; do
         [ -f "$PROFILE/$c.conf" ] || return 1
         case $(pget "$c" KIND) in
@@ -321,13 +322,13 @@ cmd_init() {
 }
 
 # start_kind <components>: reboot with a component of the group reboot in
-# the list, or with one of the group lm and the launch manager not active.
-# Otherwise restart.
+# the list, or with one of the group lm and the launch manager not active
+# (unless LM_AT_BOOT=no: a reboot does not start it then). Otherwise restart.
 start_kind() {
     for k; do
         case $(pget "$k" GROUP) in
         reboot) echo reboot; return ;;
-        lm) [ "$(systemctl is-active "$(hget LM_UNIT)" 2>/dev/null)" = active ] || { echo reboot; return; } ;;
+        lm) [ "$(hget LM_AT_BOOT)" = no ] || [ "$(systemctl is-active "$(hget LM_UNIT)" 2>/dev/null)" = active ] || { echo reboot; return; } ;;
         esac
     done
     echo restart
@@ -338,6 +339,9 @@ start_kind() {
 lm_restart() {
     lm=$(hget LM_UNIT); si=$(hget SI_LINK_UNIT)
     systemctl stop "$lm"
+    # The old process has exited and flushed its buffered output when stop
+    # returns. Only lines after this second count (begin passes since on).
+    since=$(($(date +%s) + 1))
     [ -z "$si" ] || systemctl kill -s USR2 "$si"
     systemctl start "$lm"
 }
@@ -486,7 +490,10 @@ roll() {
 # leaves the check to verify at the next boot.
 begin() {
     if [ "$(start_kind $(comps))" = restart ]; then
-        since=$(date +%s); start_groups $(comps); settle "$1" "$since" # settle never returns
+        # journalctl --since takes whole seconds. A line that the old process
+        # logged in this second must not count. A new process logs its ready
+        # line seconds after the start.
+        since=$(($(date +%s) + 1)); start_groups $(comps); settle "$1" "$since" # settle never returns
     fi
     if [ "$failed" = 1 ]; then m="X5H_OTA_FAIL $1 reason=verify_failed"; else m="X5H_OTA_PASS $1"; fi
     if [ "$1" = verify ]; then echo "$m"; systemctl reboot; exit 1; fi
@@ -513,8 +520,11 @@ settle() {
 
 # verify: judge pending at a boot after the one that wrote it. In that same
 # boot the old versions still pass every condition, so it changes nothing.
+# With LM_AT_BOOT=no, verify restarts and judges in any boot.
 cmd_verify() {
     if [ ! -e "$S/pending" ]; then echo 'X5H_OTA_PASS verify'; exit 0; fi
+    # LM_AT_BOOT=no: a reboot never starts the launch manager, so restart and judge in any boot.
+    if [ "$(hget LM_AT_BOOT)" = no ]; then begin verify; fi
     if [ -s "$S/pending.boot" ] && [ "$(cat "$S/pending.boot")" = "$(cat "$BOOTID" 2>/dev/null)" ]; then
         echo X5H_OTA_REBOOT_REQUIRED; die verify reboot_required
     fi
@@ -561,6 +571,11 @@ cmd_activate() {
         done
     done
     [ -n "$list" ] || die activate nothing_staged
+    if [ "$(hget LM_AT_BOOT)" = no ]; then
+        for c in $list; do
+            [ "$(pget "$c" GROUP)" != lm ] || [ "$(systemctl is-active "$(hget LM_UNIT)" 2>/dev/null)" = active ] || die activate lm_down
+        done
+    fi
     e=$S/$SL/installed.env
     if [ -n "$SL" ] && [ -f "$S/$SL/staged.env" ]; then
         conf_load || die activate no_conf

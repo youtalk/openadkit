@@ -4,6 +4,9 @@
 #   x5h-ota-publish.sh <visionpilot|camera|bridge|dashboard|clips> <version> <base-image-ref>
 #   x5h-ota-publish.sh cr52 <version> <actuation_x5h.elf>
 #   x5h-ota-publish.sh score <version> <score-x5h-aarch64.tar>
+#   X5H_OTA_PROFILE=<dir> x5h-ota-publish.sh <component> <version> <input>
+#     reads KIND (image|files|slot), REPO (<registry>/<package>) and ARCH (amd64|arm64)
+#     from <dir>/<component>.conf instead of the table above.
 # Env: X5H_OTA_REGISTRY (default ghcr.io/youtalk), X5H_OTA_ARCHIVE (file: save, no push).
 # The push uses the desktop's existing `podman login` store. No credential is read here.
 set -euo pipefail
@@ -16,6 +19,18 @@ die() { echo "X5H_OTA_PUBLISH_FAIL reason=$1"; exit 1; }
 
 [ $# -eq 3 ] || die usage
 component=$1; version=$2; input=$3
+arch_want=arm64
+if [ -n "${X5H_OTA_PROFILE:-}" ]; then
+  case $component in '' | *[!a-z0-9-]*) die usage ;; esac
+  f=$X5H_OTA_PROFILE/$component.conf
+  [ -f "$f" ] || die no_profile
+  key() { sed -n "s/^$1=//p" "$f" | head -n 1; }
+  repo=$(key REPO); arch_want=$(key ARCH)
+  case $(key KIND) in image) kind=image ;; files) kind=tar ;; slot) kind=elf ;; *) die no_profile ;; esac
+  case $arch_want in amd64 | arm64) ;; *) die no_profile ;; esac
+  case $repo in */?*) ;; *) die no_profile ;; esac
+  registry=${repo%/*}; pkg=${repo##*/}
+else
 case $component in
   visionpilot) pkg=x5h-visionpilot kind=image ;;
   camera) pkg=x5h-camera kind=image ;;
@@ -26,6 +41,7 @@ case $component in
   score) pkg=x5h-score kind=tar ;;
   *) die usage ;;
 esac
+fi
 # A case pattern plus a length check: grep tests each line alone and would accept a new line.
 case $version in *[!A-Za-z0-9._-]*) die bad_version ;; esac
 { [ "${#version}" -ge 1 ] && [ "${#version}" -le 64 ]; } || die bad_version
@@ -38,7 +54,7 @@ labels=(--label "org.opencontainers.image.version=$version" --label "x5h.ota.com
 
 if [ "$kind" = image ]; then
   arch=$(podman image inspect -f '{{.Architecture}}' "$input") || die inspect_failed
-  [ "$arch" = arm64 ] || die bad_arch
+  [ "$arch" = "$arch_want" ] || die bad_arch
   echo "FROM $input" > "$ctx/Containerfile"
 elif [ "$kind" = tar ]; then
   # A directory is listed as score/. A member is a regular file or a directory, under score/,
@@ -80,7 +96,7 @@ elif [ "$kind" = elf ]; then
 fi
 
 local_ref=localhost/$pkg:$version
-podman build --platform linux/arm64 "${labels[@]}" -t "$local_ref" -f - "$ctx" < "$ctx/Containerfile" >&2 || die build_failed
+podman build --platform linux/$arch_want "${labels[@]}" -t "$local_ref" -f - "$ctx" < "$ctx/Containerfile" >&2 || die build_failed
 
 # A base image can carry the source label, which would link the package to the public repo.
 src=$(podman image inspect -f "{{index .Labels \"$src_label\"}}" "$local_ref") || die inspect_failed
